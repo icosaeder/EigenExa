@@ -5,3 +5,4 @@ float128_diag.optrpt
 *.s
 repro
 band_kernels
+multiply_probe

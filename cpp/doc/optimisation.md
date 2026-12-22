@@ -1441,12 +1441,80 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         1410).
         Against the reduction's 14262 s this is small either way; the
         degenerate spectra pay 2.3 to 3 times on the 212-bit path at
-        H = 4, 6 to 7 at H = 6. *Pending:* Kon's run on Varuna.
+        H = 4, 6 to 7 at H = 6.
+      - *Varuna* (Kon, 2026-12-22; icpx, `-xHost -fp-model=precise
+        -ffp-contract=off`, MKL): every check passed, the same counts; the
+        backward error at most 0.8, 1.0, 1.2, 3.3, 7.9 eps, the growth as
+        in the sandbox. Ratios to H = 2 at n = 200000 (n = 2000 within a
+        few per cent; H = 2: count 17.5, countBatch 8.3 per shift,
+        factorise dd 147, solve dd 112, apply dd 27.5, count qd 1628 ns
+        per row):
+
+        | kernel | H = 3 | H = 4 | H = 6 | H = 8 |
+        |---|---|---|---|---|
+        | count, double | 1.63 | 3.15 | 4.16 | 5.77 |
+        | countBatch x8, double | 1.72 | 3.03 | 10.7 | 10.2 |
+        | factorise, double-double | 1.55 | 2.16 | 3.27 | 4.60 |
+        | solve, double-double | 1.19 | 1.43 | 1.89 | 2.36 |
+        | apply, double-double | 1.48 | 2.02 | 3.23 | 4.49 |
+        | count, quad-double | 1.83 | 2.89 | 5.65 | 9.28 |
+
+        Steadier than the sandbox and below h^2 throughout. The batched
+        count gains nothing from H = 6 on (88 and 84 ns per shift against
+        the plain count's 73 and 101): icpx too stops vectorising it, so
+        N6b1 needs another layout for H >= 6 (then about the plain count's
+        ratio, 4.2 and 5.8).
+      - *BI2 at S13d by Varuna's ratios* (bisection 54 s by countBatch;
+        vectors 85 s, about evenly factorise, solve and apply in
+        double-double: 1.9, 2.8, 3.8 at H = 4, 6, 8; exchange 20 s):
+        H = 4 about 350 s (+190 against 157); H = 6 about 480 s with a
+        batched count that scales (830 as it is); H = 8 about 650 s
+        (890). The model's h^2 said 630, 1410, 2510.
+      - *The payoff again*, with v := A u still assumed to fall as 2 / h
+        (N6a2 checks it; rank 0's multiply 11677 s at S13d) and the rest
+        of the reduction and the back-transformation unchanged (N6a3):
+        H = 4 about 13000 s (-30 %), H = 6 11200 to 11500 (-39 %), H = 8
+        10400 to 10600 (-43 %; the ranges: with and without a batched
+        count that scales). With BI2 this cheap the optimum moves up to
+        where v := A u stops falling; degenerate spectra pay more on the
+        212-bit path (2.9, 5.7, 9.3 times).
+      *N6a1 done* (Kon's run on Varuna).
     - **N6a2**: `c2_probe --vectors h`: the C2 kernel with h vectors per
       pass over A, h = 2 to 8, also with fewer columns per group (8
       accumulators now, 32 at h = 8 with groups of 4): whether v := A u
       falls as 2 / h, or where it stops. Kon on Varuna, perhaps one
       CfCA XD2000 node.
+      *Probe (2026-12-22):* `prototype/bench/multiply_probe.cpp` (a new
+      file rather than `c2_probe --vectors`: c2_probe keeps C2's
+      variants). The library's panel kernel (panels of 256, shares of 16,
+      chunks of 160) for H vectors, in groups of G = 1, 2, 4 or 8 columns
+      and blocks of B vectors (the group's rows of A from memory for the
+      first block, from L1 for the others; B x G dot products live); the
+      first line is the library's own code. Written with `#pragma omp
+      simd` over arrays the generic kernel did not keep its dot products
+      in registers (H = 4 took 1.5 times as long, H = 8 1.4 times), so it
+      uses GCC's vector extension (eight doubles; icpx is Clang and has
+      it). Reported per (H, G, B): GB/s of A, against a plain read of the
+      same triangles, and the multiply's cost per reduction against the
+      library's, (time / time_lib) x (2 / H). Every result within 1e-14
+      of plain loops.
+      *Sandbox* (2 processes x 1 thread, contraction on; noisy):
+      - n = 3000 (A in the 260 MiB L3, so bound by the kernel's
+        arithmetic): the library 32 to 36 GB/s; the best per reduction
+        0.79 (H = 2: the generic kernel beats the library's by 10 to
+        20 %), 0.76 (H = 3), 0.77 (H = 4), 0.60 (H = 6), 0.70 (H = 8).
+      - n = 9000 (A from memory; read 20 GB/s, 10 per process): per
+        reduction 0.58 at H = 4 (G = 8, B = 2), 0.55 at H = 6, 0.53 at
+        H = 8, against 0.5, 0.33, 0.25 if v := A u stayed at one read of
+        A. The kernel runs out of arithmetic first: about 4H flops per
+        8 bytes of A, at H = 8 about 4.7 to 5.7 GB/s per core here
+        (some 35 % of the 2.1 GHz core's AVX-512 peak), below this
+        machine's 10 GB/s per core.
+      - So the payoff depends on a node's bandwidth per core against the
+        kernel's rate per core: CfCA XD2000 has 4.3 GB/s per core
+        (S13c), Varuna about 4.9; both well below the sandbox's 10, so
+        H = 6 or 8 may still be bound by memory there. *Pending:* Kon's
+        runs on Varuna (and one CfCA XD2000 node).
     - **N6a3**: a numpy prototype of the reduction to half-bandwidth h:
       panels in h-column steps, the reflectors of an h-tuple from its
       h x h Gram matrix (the generalisation of the pair's), the dependent
