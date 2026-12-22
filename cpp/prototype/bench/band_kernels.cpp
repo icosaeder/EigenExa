@@ -23,7 +23,7 @@
 //      the growth max |U| / max |T - x I| of the factors, at shifts on and
 //      next to the eigenvalues.
 // Timing: ns per row of each kernel for each H, in cache (n = 2000) and out
-// of it (n = 200000), and the ratio to H = 2.
+// of it (n = 200000), and the ratio to the first H.
 //
 // Build (from this directory; no -ffast-math, and with icpx -fp-model=precise:
 // the double-double and quad-double arithmetic needs IEEE semantics as
@@ -33,7 +33,8 @@
 //   icpx -std=c++20 -O3 -xHost -fp-model=precise -ffp-contract=off -I../../src -I../../include
 //       -o band_kernels band_kernels.cpp -qmkl=sequential
 // (one command line each)
-// Run: ./band_kernels [--quick] [--large N] [--seconds S]
+// Run: ./band_kernels [--quick] [--large N] [--seconds S] [--heights 2,4,8,16]
+// (H = 2, 3, 4, 6, 8, 12, 16, 24, 32 compiled; all by default)
 
 #include "PentadiagonalKernels.hpp"
 
@@ -46,7 +47,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 using EigenExa::DoubleDouble;
@@ -758,13 +761,19 @@ static std::array<double, kKernels> timeKernels(Index n)
     const double rows = static_cast<double>(n);
     std::vector<double> b(static_cast<std::size_t>(n), 1.0);
     std::vector<DoubleDouble> bdd(static_cast<std::size_t>(n), DoubleDouble(1.0)), ydd(static_cast<std::size_t>(n));
-    std::vector<QuadDouble> bqd(static_cast<std::size_t>(n), QuadDouble(1.0));
+    // The factors of large H take (3H + 1) numbers per row: at most 128 MiB of them for quad-double (n = 43000 at
+    // H = 32), on a band of that many rows; the times are per row either way.
+    const Index nf = std::min<Index>(n, (Index{1} << 27) / ((3 * H + 1) * static_cast<Index>(sizeof(QuadDouble))));
+    const Band<H> fband = nf == n ? band : randomBand<H>(nf, 77, false);
+    const double frows = static_cast<double>(nf);
+    std::vector<QuadDouble> fbqd(static_cast<std::size_t>(nf), QuadDouble(1.0));
+    std::vector<DoubleDouble> fbdd(static_cast<std::size_t>(nf), DoubleDouble(1.0));
     BandFactors<double, H> fd;
     BandFactors<DoubleDouble, H> fdd;
     BandFactors<QuadDouble, H> fqd;
     BandKernels<H>::template factorise<double>(band, x, 1e-300, fd);
-    BandKernels<H>::template factorise<DoubleDouble>(band, DoubleDouble(x), DoubleDouble(1e-300), fdd);
-    BandKernels<H>::template factorise<QuadDouble>(band, QuadDouble(x), QuadDouble(1e-300), fqd);
+    BandKernels<H>::template factorise<DoubleDouble>(fband, DoubleDouble(x), DoubleDouble(1e-300), fdd);
+    BandKernels<H>::template factorise<QuadDouble>(fband, QuadDouble(x), QuadDouble(1e-300), fqd);
 
     t[0] = timePerCall([&] { g_sink = BandKernels<H>::template count<double>(band, x, 1e-300); }) / rows;
     t[1] = timePerCall([&] {
@@ -784,14 +793,14 @@ static std::array<double, kKernels> timeKernels(Index n)
                g_sink = y[0];
            }) / rows;
     t[4] = timePerCall([&] {
-               g_sink = BandKernels<H>::template factorise<DoubleDouble>(band, DoubleDouble(x), DoubleDouble(1e-300),
+               g_sink = BandKernels<H>::template factorise<DoubleDouble>(fband, DoubleDouble(x), DoubleDouble(1e-300),
                                                                          fdd);
-           }) / rows;
+           }) / frows;
     t[5] = timePerCall([&] {
-               std::vector<DoubleDouble> y = bdd;
+               std::vector<DoubleDouble> y = fbdd;
                BandKernels<H>::template solve<DoubleDouble>(fdd, y.data());
                g_sink = y[0].hi;
-           }) / rows;
+           }) / frows;
     t[6] = timePerCall([&] {
                BandKernels<H>::template apply<DoubleDouble>(band, bdd.data(), ydd.data());
                g_sink = ydd[0].hi;
@@ -805,13 +814,13 @@ static std::array<double, kKernels> timeKernels(Index n)
                g_sink = BandKernels<H>::template count<QuadDouble>(band, QuadDouble(x), QuadDouble(1e-300));
            }) / rows;
     t[9] = timePerCall([&] {
-               g_sink = BandKernels<H>::template factorise<QuadDouble>(band, QuadDouble(x), QuadDouble(1e-300), fqd);
-           }) / rows;
+               g_sink = BandKernels<H>::template factorise<QuadDouble>(fband, QuadDouble(x), QuadDouble(1e-300), fqd);
+           }) / frows;
     t[10] = timePerCall([&] {
-                std::vector<QuadDouble> y = bqd;
+                std::vector<QuadDouble> y = fbqd;
                 BandKernels<H>::template solve<QuadDouble>(fqd, y.data());
                 g_sink = y[0].x[0];
-            }) / rows;
+            }) / frows;
     for (double &value : t)
     {
         value *= 1e9;
@@ -819,14 +828,36 @@ static std::array<double, kKernels> timeKernels(Index n)
     return t;
 }
 
+// The half-bandwidths compiled; --heights selects among them.
+constexpr int kHeights[] = {2, 3, 4, 6, 8, 12, 16, 24, 32};
+static std::vector<int> g_heights(std::begin(kHeights), std::end(kHeights));
+
+static bool selected(int h) { return std::find(g_heights.begin(), g_heights.end(), h) != g_heights.end(); }
+
+template <int... Hs>
+static std::vector<std::array<double, kKernels>> timeAll(Index n, std::integer_sequence<int, Hs...>)
+{
+    std::vector<std::array<double, kKernels>> t;
+    ((selected(Hs) ? t.push_back(timeKernels<Hs>(n)) : void()), ...);
+    return t;
+}
+
+template <int... Hs>
+static void checkAll(Index n, int matrices, std::integer_sequence<int, Hs...>)
+{
+    ((selected(Hs) ? checkBand<Hs>(n, matrices) : void()), ...);
+}
+
+using Heights = std::integer_sequence<int, 2, 3, 4, 6, 8, 12, 16, 24, 32>;
+
 static void printTimes(Index n)
 {
-    constexpr int kH[] = {2, 3, 4, 6, 8};
-    std::array<std::array<double, kKernels>, 5> t = {timeKernels<2>(n), timeKernels<3>(n), timeKernels<4>(n),
-                                                     timeKernels<6>(n), timeKernels<8>(n)};
-    std::printf("\nns per row, n = %ld (ratio to H = 2 in brackets)\n", static_cast<long>(n));
+    const std::vector<std::array<double, kKernels>> t = timeAll(n, Heights{});
+    std::printf("\nns per row, n = %ld (ratio to the first H in brackets; factorise and solve in double-double and"
+                " quad-double on at most 128 MiB of factors)\n",
+                static_cast<long>(n));
     std::printf("%-34s", "kernel");
-    for (const int h : kH)
+    for (const int h : g_heights)
     {
         std::printf(" %16s", ("H = " + std::to_string(h)).c_str());
     }
@@ -836,7 +867,7 @@ static void printTimes(Index n)
     {
         const int k = kOrder[i];
         std::printf("%-34s", kKernelNames[i]);
-        for (int h = 0; h < 5; ++h)
+        for (std::size_t h = 0; h < t.size(); ++h)
         {
             std::printf(" %8.1f (%5.2f)", t[h][k], t[h][k] / t[0][k]);
         }
@@ -863,9 +894,31 @@ int main(int argc, char **argv)
         {
             g_seconds = std::atof(argv[++i]);
         }
+        else if (argument == "--heights" && i + 1 < argc)
+        {
+            g_heights.clear();
+            for (const char *p = argv[++i]; *p != '\0';)
+            {
+                const int h = std::atoi(p);
+                if (std::find(std::begin(kHeights), std::end(kHeights), h) == std::end(kHeights))
+                {
+                    std::fprintf(stderr, "H = %d is not compiled (2, 3, 4, 6, 8, 12, 16, 24, 32)\n", h);
+                    return 2;
+                }
+                g_heights.push_back(h);
+                while (*p != '\0' && *p != ',')
+                {
+                    ++p;
+                }
+                if (*p == ',')
+                {
+                    ++p;
+                }
+            }
+        }
         else
         {
-            std::fprintf(stderr, "usage: band_kernels [--quick] [--large N] [--seconds S]\n");
+            std::fprintf(stderr, "usage: band_kernels [--quick] [--large N] [--seconds S] [--heights 2,4,...]\n");
             return 2;
         }
     }
@@ -878,11 +931,7 @@ int main(int argc, char **argv)
     checkAgainstLibrary();
     std::printf("Checks 2 to 4: random and graded band matrices, n = 300\n");
     const int matrices = quick ? 4 : 10;
-    checkBand<2>(300, matrices);
-    checkBand<3>(300, matrices);
-    checkBand<4>(300, matrices);
-    checkBand<6>(300, matrices);
-    checkBand<8>(300, matrices);
+    checkAll(300, matrices, Heights{});
     std::printf("%s (%d failures)\n", g_failures == 0 ? "All checks passed" : "CHECKS FAILED", g_failures);
 
     printTimes(2000);

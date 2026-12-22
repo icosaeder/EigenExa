@@ -34,7 +34,9 @@
 //   mpiicpx -std=c++20 -O3 -xHost -ffp-contract=fast -qopenmp -o multiply_probe multiply_probe.cpp
 // (contraction on, as the library's builds without the reference)
 // Run (as c2_probe; pinned as the solver):
-//   OMP_NUM_THREADS=2 mpiexec -n 4 ./multiply_probe [--rows 5000] [--step 10] [--vectors 2,3,4,6,8]
+//   OMP_NUM_THREADS=2 mpiexec -n 4 ./multiply_probe [--rows 5000] [--step 10] [--vectors 2,4,8,16,32]
+// (H = 2, 3, 4, 6, 8, 12, 16, 24, 32 compiled, all by default; from H = 12 on only blocks of B = 2 or 4 vectors,
+// and chunks of fewer rows, so that the chunk's parts of u and of the rows stay in L1)
 
 #include <mpi.h>
 #include <omp.h>
@@ -54,8 +56,17 @@ using Index = long;
 static constexpr Index kPanel = 256;
 static constexpr Index kShare = 16;
 static constexpr Index kChunk = 160;
+
+// Rows per chunk for H vectors: the chunk's H parts of u and of the panel's rows (16 H bytes per row) within about
+// 24 KiB of L1, at most kChunk: 160 up to H = 9, 96 at 16, 64 at 24, 48 at 32 (the library's kernel: kChunk).
+template <int H>
+constexpr Index chunkRows()
+{
+    const Index rows = 24576 / (16 * H) / 8 * 8;
+    return rows < kChunk ? (rows < 32 ? 32 : rows) : kChunk;
+}
 static constexpr int kLanes = 8;
-static constexpr int kMaxH = 8;
+static constexpr int kMaxH = 32;
 
 struct Problem
 {
@@ -300,9 +311,9 @@ static void panel(const Problem &p, Index first, Index last, double *rows, doubl
             continue;
         }
         const Index common = c;  // the rows all the share's columns have
-        for (Index chunk = 0; chunk < common; chunk += kChunk)
+        for (Index chunk = 0; chunk < common; chunk += chunkRows<H>())
         {
-            const Index count = std::min(common, chunk + kChunk) - chunk;
+            const Index count = std::min(common, chunk + chunkRows<H>()) - chunk;
             for (Index g = 0; g < width; g += G)
             {
                 groupBlocked<H, G, B>(&a[(c + g) * lda + chunk], lda, &p.u[chunk], &p.y[c + g], count, &rows[chunk],
@@ -451,6 +462,15 @@ struct Variant
 template <int H>
 static void addVariants(std::vector<Variant> &variants)
 {
+    if constexpr (H > 8)
+    {
+        // Blocks of 2 or 4 vectors only: all H x G dot products at once would not fit into registers.
+        variants.push_back({H, 2, 4, multiply<H, 2, 4>});
+        variants.push_back({H, 4, 4, multiply<H, 4, 4>});
+        variants.push_back({H, 4, 2, multiply<H, 4, 2>});
+        variants.push_back({H, 8, 2, multiply<H, 8, 2>});
+        return;
+    }
     variants.push_back({H, 1, H, multiply<H, 1, H>});
     variants.push_back({H, 2, H, multiply<H, 2, H>});
     variants.push_back({H, 4, H, multiply<H, 4, H>});
@@ -473,7 +493,7 @@ int main(int argc, char **argv)
     MPI_Comm_size(MPI_COMM_WORLD, &size);
     Index n = 5000;
     Index step = 10;
-    std::vector<int> vectors = {2, 3, 4, 6, 8};
+    std::vector<int> vectors = {2, 3, 4, 6, 8, 12, 16, 24, 32};
     for (int i = 1; i + 1 < argc; i += 2)
     {
         if (!std::strcmp(argv[i], "--rows"))
@@ -533,6 +553,10 @@ int main(int argc, char **argv)
     addVariants<4>(all);
     addVariants<6>(all);
     addVariants<8>(all);
+    addVariants<12>(all);
+    addVariants<16>(all);
+    addVariants<24>(all);
+    addVariants<32>(all);
     // The library's kernel first: the others are compared with it.
     std::vector<Variant> variants = {all[0]};
     for (std::size_t i = 1; i < all.size(); ++i)

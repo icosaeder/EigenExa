@@ -1513,14 +1513,142 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
       - So the payoff depends on a node's bandwidth per core against the
         kernel's rate per core: CfCA XD2000 has 4.3 GB/s per core
         (S13c), Varuna about 4.9; both well below the sandbox's 10, so
-        H = 6 or 8 may still be bound by memory there. *Pending:* Kon's
-        runs on Varuna (and one CfCA XD2000 node).
+        H = 6 or 8 may still be bound by memory there.
+      - *Varuna* (Kon, 4 processes x 2 threads, pinned; icpx): every
+        variant within 1 % of the others for one H; the library's 40.6 /
+        39.4 GB/s (local 5000 / 10000), 96 / 95 % of a plain read. Per
+        reduction, against the library: H = 3 0.67, H = 4 0.51, H = 6
+        0.36, H = 8 0.28 (ideal 0.67, 0.5, 0.33, 0.25): A is read at 80 to
+        95 % of a plain read up to H = 8.
+      - *CfCA XD2000* (Kon, one node, 16 processes x 7 threads, local
+        12500 as S13c's C1a; read 547 GB/s): H = 3 0.68, H = 4 0.52 (G =
+        8, B = 2), H = 6 0.38 (G = 4), H = 8 0.30 (G = 4, B = 2 or 4); G
+        = 1 is the slowest from H = 6 on (0.44, 0.34). A at 77 to 93 % of
+        a plain read.
+      - So v := A u falls nearly as 2 / H on both machines up to H = 8;
+        G = 4 with B = 2 (the library's group, h / 2 passes of pairs over
+        a chunk in L1) is within 2 % of the best everywhere. *N6a2 done.*
     - **N6a3**: a numpy prototype of the reduction to half-bandwidth h:
       panels in h-column steps, the reflectors of an h-tuple from its
       h x h Gram matrix (the generalisation of the pair's), the dependent
       case (C12's successor: pivoted Cholesky with a fallback) on the
       adversarial inputs of A0.1c and A0.1d. The riskiest part, so in
       Python first (Kon).
+      *Prototype (2026-12-22):* `prototype/band_reduction.py`. The
+      library's shape: upper triangle from the last column, tuples of h
+      columns (L = c - h + 1; column c - k keeps its rows from p_k = L -
+      1 - k), panels of b columns with deferred two-sided updates (X = A
+      U T minus the panel's, X' = X - U (T^T U^T X) / 2), the trailing
+      update at a panel's end; the tuple's block W (L x h) gets a QL
+      factorisation Q_blk = I - U T U^T (T h x h upper triangular, not
+      the pair's diagonal `m_c`). T's entries from Q_blk^T W, the rest
+      above the band cut off and its size reported. Three ways to the
+      reflectors:
+      - *gram*: the library's pair generalised, CholeskyQR2 (twice the
+        h x h Gram matrix, one allreduce each, its LDL^T and W := W L^-T)
+        with C12's rules, then all reflectors at once by Householder
+        reconstruction (Ballard et al. 2015) from the orthogonal columns
+        and their pivot rows (gathered with the Gram matrix);
+      - *cgs2*: column by column, each column orthogonalised twice
+        against the previous ones as they are finally, C12's rules on
+        the second projection, the same reconstruction;
+      - *householder*: column by column, LAPACK's dgeqr2 mirrored to QL,
+        T by dlarft; C12's rule 2 only (a part to eliminate of squared
+        norm at most (eps max |a_ij|)^2: no reflector, the part cut off).
+      Checks: 13 KnownSpectrum families (random orthogonal Q), min(i,j)
+      + 1, zero, all ones (unscaled, 1e100, 1e-100), A already a band of
+      half-bandwidth 1, h - 1, h, h + 1, tuples of nearly dependent
+      columns (each a copy of its neighbour plus 1e-8, 1e-12, 1e-15),
+      graded (10^-6 .. 10^6); n = 1 .. 130 (14 sizes), h = 2, 3, 4, 6,
+      8, b = h and 24; in units of n eps: ||A Q - Q T|| / ||A||,
+      ||Q^T Q - I||, the eigenvalues of T against A's. 20 s in all.
+      - *gram fails from h = 3 on*: up to 3.7e12 units (relative errors
+        of 1e-2) on nearly dependent tuples, min(i,j) + 1 and A already
+        a band of h - 1; at h = 2 at most 1.4 units everywhere (as C12).
+        The cause: in a pass, columns 2 .. h - 1 are projected on columns
+        that are themselves not yet re-orthogonalised (for h = 2 the only
+        projection is on the untouched first column); a nearly dependent
+        column then loses components in the second pass that were the
+        first pass's errors, C12's rule 1 ("twice is enough") takes it
+        for dependent and drops a real remainder (in the case traced a
+        remainder of norm 9e-9, W's third singular value being 6e-9). One Gram matrix per pass cannot avoid this
+        (CholeskyQR's cond^2).
+      - *cgs2 and householder*: at most 1.4 units in every measure, for
+        every family, size, h and b (the largest: all ones and graded);
+        cut off above the band at most 13 eps max |a_ij| (cgs2) and 180
+        (householder, the all-ones families, whose trailing matrix grows
+        to n; the residual is unaffected).
+      - The reconstruction needs the "modified LU" of Ballard et al.:
+        each S_ii from the sign of the pivot as the elimination reaches
+        it; with the signs from B's diagonal, |Y| reached 34 and Q lost
+        orthogonality to 1e-12 (A already a band of h + 1, h = 6).
+      - Communication: both robust ways need the columns one after the
+        other, about 2 h small allreduces (over the grid column) per
+        tuple instead of 2, so about 2 n per reduction whatever h (now
+        n): at S13d about 1.2e6 calls of 10 to 20 us, 10 to 25 s against
+        thousands saved.
+      *N6a3 done.*
+    - **N6a4** *(2026-12-22)*: the payoff by N6a1 (Varuna's kernel
+      ratios), N6a2 (CfCA XD2000's multiply ratios) and N6a3 (+ 2 n
+      allreduces), everything else unchanged (the trailing update's,
+      the panels' and the back-transformation's flops do not depend on
+      h); BI2 split as at S13d (bisection 34 %, vectors 54 %, exchange
+      13 %), the ranges with and without a batched count that scales
+      from H = 6 on:
+
+      | | now (H = 2) | H = 4 | H = 6 | H = 8 |
+      |---|---|---|---|---|
+      | S13d, n = 575000 (multiply 11677, BI2 157 s) | 18653 s | 13350 (-28 %) | 11750 to 12100 (-35 to -37 %) | 11000 to 11250 (-40 to -41 %) |
+      | C1a, n = 50000, one node (multiply about 169, BI2 24 s) | 286 s | 235 (-18 %) | 231 to 286 (-19 to 0 %) | 244 to 281 (-15 to -2 %) |
+
+      The larger n, the larger H pays (BI2's share is O(n^2) against
+      O(n^3)); degenerate spectra pay more on the 212-bit path (2.9,
+      5.7, 9.3 times).
+      *Decided (Kon, 2026-12-22):* N6b goes ahead; the reflectors of a
+      tuple by Householder, column by column; one general path for every
+      h, h = 2 included (no special case: the code stays simple; h = 2's
+      results change within rounding; if N6 does not work out, git
+      reverts it); the code generic in h (a template), not a fixed few.
+      And: is h = 8 the end? Kon's question, as everything so far
+      improves with h for the large n EigenExa is for (50000 and more).
+    - **N6a5** *(2026-12-22; larger H)*: the two probes and the prototype
+      for H = 12, 16, 24, 32 as well (`band_kernels --heights`,
+      `multiply_probe --vectors`; from H = 12 on the multiply only in
+      blocks of B = 2 or 4 vectors and chunks of fewer rows, 24 KiB of u
+      and rows: 96 rows at H = 16, 48 at 32). *Sandbox:*
+      - Reduction (`band_reduction.py --h 12 .. 32`, Householder): at
+        most 0.6 units in every measure, as for small h.
+      - BI2's kernels: every count right up to H = 32; the solve's
+        backward error grows (44, 52, 203, 62 eps at H = 12, 16, 24, 32,
+        against 5 at 8), the growth to 12 (random; 2 graded). Per row
+        against H = 2 at n = 200000 (noisy): count 6.1, 8.6, 25, 27;
+        factorise dd 7.7, 9.7, 17, 33; apply dd 9.2, 12, 22, 45; count qd
+        19, 29, 64, 111: about H^2 / 4 to H^2 / 8 for the counts and
+        factorisations; the batched count far worse (as written).
+      - The multiply (n = 9000 from memory, 10 GB/s per process): per
+        reduction 0.40 at H = 8 (G = 8, B = 2), 0.43 at 12, 0.36 at 16,
+        0.46 at 24, 0.62 at 32: from H = 8 on the kernel's arithmetic,
+        not the memory, sets its time; at H = 32 it reads A at 10 % of a
+        plain read (about 16 flops per byte at 2 GB/s: a quarter of the
+        core's peak).
+      - So larger h is not free: (1) BI2 grows about as h^2 per row, (2)
+        the multiply falls as 2 / h only while it stays bound by memory,
+        i.e. while 4h flops per 8 bytes of A at the node's bandwidth per
+        core are below what the kernel achieves; this kernel (vector
+        extension, about a quarter to a third of the peak) reaches that
+        near h = 8 on CfCA XD2000 (A read at 77 % already there). Beyond
+        it, the multiply would need a kernel of the quality of dgemm
+        (the product is two GEMMs, A U and A^T Y, of rank h on tiles of
+        the triangle; tiles of 256 columns read once from memory and
+        twice from L2), whose floor is the flops: about the trailing
+        update's, 1735 s at S13d.
+      - The model at S13d (BI2 by the sandbox's ratios, a batched count
+        that scales): with this kernel the optimum is about h = 8 (11000
+        s, -41 %); with a dgemm-quality kernel about h = 12 (multiply at
+        about 2100 s, BI2 about 900 s: about 9900 s, -47 %), h = 16
+        about 10000 s. The optimum grows with n (the multiply's share n^3
+        / h against BI2's n^2 h^2: h about n^(1/3)). *Pending:* Kon's runs
+        of both probes with the larger H on Varuna and CfCA XD2000.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
