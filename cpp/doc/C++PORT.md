@@ -3538,7 +3538,7 @@ Steps (agreed with Kon, 2026-12-21; each reviewed and tested on its own):
   nothing but a fatal error's line. Comments only, ASCII only; the
   headers' code is unchanged. The internal headers in `src/` keep their
   references (the documents travel with the sources).
-- **P9e** *(for Kon's review)*: the README after phase 8. The
+- **P9e** *(done; Kon corrected the spelling: CfCA XD2000)*: the README after phase 8. The
   introduction: the three stages with BI2 the default and the D&C the
   option, the optimisations in short, the largest run (S13d), what the
   tests compare now (the reduction within rounding since C2, the rest bit

@@ -4,3 +4,4 @@ float128_diag_O0
 float128_diag.optrpt
 *.s
 repro
+band_kernels

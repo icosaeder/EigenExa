@@ -1386,13 +1386,93 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
     (-35 %), h = 8 about 12250 s; the optimum 4 to 6, the smaller end
     safer on degenerate spectra (the 212-bit path grows faster; the
     growth bound).
-  - *Steps.* N6a: two standalone probes in `prototype/bench`: BI2's
-    kernels templated on h, timed per row on random band matrices; and
-    `c2_probe` with h products per pass over A (whether v := A u falls
-    as 1 / h: even at h = 8 about 2 flops per byte, far below the
-    machine's balance). They give the payoff curve in measurements. N6b,
-    only if it holds: the kernels with a compile-time H and a dispatch,
-    then the reduction, h an option.
+  - *Steps* (agreed with Kon, 2026-12-22). The reference has no
+    general h to follow: `MBAND` is a parameter in a few places of
+    `eigen_prd`, but its reflectors (`eigen_prd_compute_u`,
+    `eigen_prd_t4x.F`) are written for two columns (a 2 x 2 Gram
+    matrix). N6a measures and prototypes outside the library:
+    - **N6a1**: a kernel probe in `prototype/bench` (from
+      `bench_kernels.cpp`, B3.6): count, countBatch, factorise, solve,
+      T z, the Rayleigh quotient, templated on H, in double,
+      double-double and quad-double, ns per row for h = 2, 3, 4, 6, 8;
+      checks: h = 2 bit for bit against the current kernels, the counts
+      against LAPACK on small band matrices, the solves' backward error
+      and the pivot growth against h. Sandbox (indicative), Kon on
+      Varuna.
+      *Probe (2026-12-22):* `prototype/bench/band_kernels.cpp` (build
+      and run in its comment; uses the library's `DoubleDouble.hpp`,
+      `QuadDouble.hpp`, `PentadiagonalKernels.hpp` and LAPACK's
+      `dsyev`). The band as d and o[k-1][i] = T(i, i+k); row r eliminated
+      against the pivotal rows r-H .. r-1 (2H + 1 entries each, a ring
+      of H + 1); everything else as the library. *Sandbox* (GCC 13,
+      `-march=native`, contraction off; 2 cores, noisy: two runs of the
+      same kernel differ by up to 30 %):
+      - Checks: H = 2 bit for bit with `PentadiagonalKernels` (count,
+        countBatch, every factor, solve, apply, rayleigh; double,
+        double-double, quad-double); for H = 2, 3, 4, 6, 8 on 10 random
+        and graded (row scales 10^-3 .. 10^3) matrices of n = 300, every
+        count at about 2500 gaps against `dsyev` right, countBatch equal
+        to count; the solve's backward error at most 1.0, 0.8, 1.1, 2.7,
+        5.0 eps, the growth max |U| / max |T - xI| at most 2.7, 3.3, 3.4,
+        4.2, 5.2 (graded 1.0 to 2.2). No sign of an accuracy problem.
+      - Cost, ns per row and the ratio to H = 2 (n = 2000 in cache /
+        n = 200000):
+
+        | kernel | H = 3 | H = 4 | H = 6 | H = 8 |
+        |---|---|---|---|---|
+        | count, double | 2.9 / 1.7 | 4.2 / 2.6 | 8.9 / 2.9 | 13.0 / 3.9 |
+        | countBatch x8, double (BI2's bisection) | 1.5 / 1.6 | 2.0 / 2.4 | 8.7 / 3.7 | 46 / 15 |
+        | factorise, double-double | 1.3 / 1.3 | 1.8 / 1.7 | 3.8 / 2.7 | 6.0 / 3.4 |
+        | solve, double-double | 1.1 / 1.1 | 1.2 / 1.3 | 1.9 / 1.6 | 2.4 / 2.1 |
+        | apply, double-double | 1.6 / 1.6 | 2.3 / 2.1 | 4.8 / 2.9 | 6.7 / 4.5 |
+        | count, quad-double (the 212-bit path) | 1.8 / 1.9 | 3.1 / 2.3 | 7.3 / 5.6 | 11.9 / 7.5 |
+
+        (H = 2: count 15 / 35, countBatch 7.8 / 12 per shift, factorise
+        dd 223 / 312, solve dd 125 / 146, count qd 2241 / 2802 ns per
+        row.) Below the model's h^2 (4 at H = 4, 9 at H = 6) except the
+        batched count from H = 6 on: as written its W x (3H + 1) row and
+        W x (H + 1) x (2H + 1) pivotal rows no longer stay in registers
+        and GCC stops vectorising (x4 no better); N6b1 needs another
+        layout there.
+      - BI2 at S13d by these ratios (bisection 54 s, vectors 85 s,
+        exchange 20 s, the last independent of h; the n = 200000
+        column, as BI2 counts on all of T): H = 4 about 290 s instead of
+        157 (the model said 630); H = 6 about 400 to 430 s (the model
+        1410).
+        Against the reduction's 14262 s this is small either way; the
+        degenerate spectra pay 2.3 to 3 times on the 212-bit path at
+        H = 4, 6 to 7 at H = 6. *Pending:* Kon's run on Varuna.
+    - **N6a2**: `c2_probe --vectors h`: the C2 kernel with h vectors per
+      pass over A, h = 2 to 8, also with fewer columns per group (8
+      accumulators now, 32 at h = 8 with groups of 4): whether v := A u
+      falls as 2 / h, or where it stops. Kon on Varuna, perhaps one
+      CfCA XD2000 node.
+    - **N6a3**: a numpy prototype of the reduction to half-bandwidth h:
+      panels in h-column steps, the reflectors of an h-tuple from its
+      h x h Gram matrix (the generalisation of the pair's), the dependent
+      case (C12's successor: pivoted Cholesky with a fallback) on the
+      adversarial inputs of A0.1c and A0.1d. The riskiest part, so in
+      Python first (Kon).
+    - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
+      at 50000; Kon decides whether N6b goes ahead and for which h.
+    N6b, only if N6a holds, each step with h = 2 bit for bit as before:
+    **N6b1** BI2's kernels with a compile-time H and a run-time dispatch
+    (h = 2, 4, 6, 8; odd h only if N6a1 gives a reason), tested against
+    LAPACK's `dsbev` for h > 2; **N6b2** the BI2 stage on a band of
+    half-bandwidth h (splitting, Gershgorin, the accuracy constants, the
+    212-bit path, the memory estimate); **N6b3** the reduction for h, in
+    parts: the band's output and the vectors' bookkeeping (with
+    `VectorRedistribution`), the h-tuple reflectors, the multiply kernel
+    of N6a2; **N6b4** the back-transformation's blocks (a multiple of h),
+    the option, the memory estimate, the benchmark's
+    `--half-bandwidth`; **N6c** measurements on Varuna (n = 10000 to
+    20000), then CfCA XD2000 (50000 to 120000), and the default h.
+    Decided (Kon): h applies to BI2 only, with the D&C the reduction
+    keeps h = 2 (the D&C stays untouched); the reduction block size
+    becomes a multiple of h (the default 48 suits h = 2, 3, 4, 6, 8);
+    the public names with "penta" (`PentaSolver`, ...) are decided once
+    N6 has shown whether h > 2 pays off (renaming is still possible
+    before the port goes upstream).
 - **N7. Memory through track B.** The D&C needs about 2.3 local blocks
   of workspace besides A and Z (Q2 and U of the merges). A solver for T
   that writes eigenvectors directly needs none of it: about 2 local
