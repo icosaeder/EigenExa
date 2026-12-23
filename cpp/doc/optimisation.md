@@ -1724,8 +1724,21 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         H = 2 the old expression), and that without the array of
         pointers to the pivotal rows ("inline"), all for H = 2; GCC
         (quiet run): original 5.39 / 4.36, current 5.82 / 4.62, chain
-        5.46 / 4.33, inline 5.64 / 4.30 ns at W = 4 / 8. *Pending:* Kon's
-        run with icpx on Varuna, which decides the form.
+        5.46 / 4.33, inline 5.64 / 4.30 ns at W = 4 / 8. *Varuna* (Kon,
+        icpx with `-ffp-contract=fast`; W = 2 / 4 / 8): original 9.54 /
+        5.92 / 7.65, current 7.08 / 8.76 / 9.34, chain 9.01 / 8.24 / 8.31,
+        inline 9.03 / 7.77 / 8.42: none as fast as the old code at W = 4
+        and 8. Second round of the probe: the old code changed in one
+        aspect at a time (m:rows the row from an array of its entries,
+        m:array the array of pointers, m:inline the slot at every use,
+        m:xor the signs as an int parity; m:old none, m:all all three),
+        and "copy", BandKernels' batched branch copied verbatim as a free
+        function. GCC: every m: and copy as fast as the old code (5.43 /
+        4.29 to 5.54 / 4.38), only "current", the same code as a member
+        of BandKernels, 7 % slower (5.83 / 4.57), which no aspect of the
+        code explains (moving the batched branch into a member of its
+        own did not change it either). *Pending:* Kon's run of the second
+        round with icpx.
       - `tests/test_band_kernels.cpp` (CTest `band_kernels`) replaces
         `test_pentadiagonal_kernels`: the same checks (counts, the batched
         counts, the solves against DGBTRF / DGBTRS with kl = ku = H,
