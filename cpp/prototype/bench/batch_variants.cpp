@@ -23,6 +23,12 @@
 //             N6b1 together (the same as current);
 //   copy      BandKernels' batched branch copied as a free function (with
 //             std::abs for magnitude).
+// Third round (the variants run now): original, current, m:old, m:rows,
+// copy and "held copy" (the copy as a static member of a class template), and
+// generic forms (generic3, any H) with the row set up entry by entry, each
+// in its own loop over the shifts (e), or as N6b1 (s); the pivotal rows
+// inline (i) or through an array of pointers (a); the signs as a chain (c)
+// or an int parity (x).
 // Every variant's counts are checked against the original's.
 //
 // Build (from this directory; as the library's build, e.g. with -ffp-contract=fast):
@@ -679,6 +685,309 @@ static void libraryCopyMagnitude(const SymmetricBand<H> &band, const double *x, 
             }
 }
 
+/// The copy again, as a static member of a class template (as BandKernels' countBatch).
+template <int H>
+struct CopyHolder
+{
+    template <int W>
+    static void countBatch(const SymmetricBand<H> &band, const double *x, const double &pivmin, Index *below)
+    {
+        using Real = double;
+        constexpr int kWidth = 2 * H + 1;
+        constexpr int kRow = 3 * H + 1;
+        constexpr int kSlots = H + 1;
+                const Index n = band.n;
+                const Real zero(0.0);
+                // The pivotal rows r-H .. r, at index (row mod (H + 1)); entry c for shift s at [c][s]; zero before
+                // row 0.
+                Real pivotal[kSlots][kWidth][W];
+                for (auto &pivotalRow : pivotal)
+                {
+                    for (auto &value : pivotalRow)
+                    {
+                        for (Real &shift : value)
+                        {
+                            shift = zero;
+                        }
+                    }
+                }
+                Index counts[W] = {};
+                for (Index r = 0; r < n; ++r)
+                {
+                    // The pivotal rows r-H .. r-1, at index (row mod (H + 1)).
+                    Real (*pivots[H])[W];
+                    for (int k = 0; k < H; ++k)
+                    {
+                        pivots[k] = pivotal[(r + 1 + k) % kSlots];
+                    }
+                    // Row r of T - x_s I, columns r-H .. r+2H (the last H are fill-in), and whether
+                    // det_r / det_{r-1} < 0, first the old pivots' signs. As an int, 1 or 0, changed by
+                    // ^= static_cast<int>(...): GCC 13 does not vectorise the loops with a bool, nor with
+                    // ^= (exchange ? 1 : 0) (benchmark_count shows it).
+                    Real entries[kWidth];
+                    for (int c = 0; c < kWidth; ++c)
+                    {
+                        entries[c] = Real(entryOf(band, r, c));
+                    }
+                    Real row[kRow][W];
+                    int negativeRatio[W];
+                    for (int s = 0; s < W; ++s)
+                    {
+                        for (int c = 0; c < kRow; ++c)
+                        {
+                            row[c][s] = c < kWidth ? (c == H ? entries[c] - x[s] : entries[c]) : zero;
+                        }
+                        int parity = 0;
+                        for (int k = 0; k < H; ++k)
+                        {
+                            parity ^= static_cast<int>(pivots[k][0][s] < zero);
+                        }
+                        negativeRatio[s] = parity;
+                    }
+
+                    // Eliminate the entry in column r-H+k (row[k]) against pivotal row r-H+k, k = 0 .. H-1.
+                    for (int k = 0; k < H; ++k)
+                    {
+                        if (r < H - k)
+                        {
+                            continue;
+                        }
+                        Real (*pivot)[W] = pivots[k];
+                        for (int s = 0; s < W; ++s)
+                        {
+                            // After the exchange: the pivotal row, and row r (entries from column r-H+k on).
+                            const bool exchange = std::abs(row[k][s]) > std::abs(pivot[0][s]);
+                            Real larger[kWidth];
+                            Real smaller[kWidth];
+                            for (int c = 0; c < kWidth; ++c)
+                            {
+                                const Real rowEntry = row[k + c][s];
+                                const Real pivotEntry = pivot[c][s];
+                                larger[c] = exchange ? rowEntry : pivotEntry;
+                                smaller[c] = exchange ? pivotEntry : rowEntry;
+                            }
+                            negativeRatio[s] ^= static_cast<int>(exchange);
+                            const bool nonzero = !(larger[0] == zero);
+                            const Real m = nonzero ? smaller[0] / larger[0] : zero;
+                            row[k][s] = smaller[0];
+                            for (int c = 1; c < kWidth; ++c)
+                            {
+                                const Real eliminated = smaller[c] - m * larger[c];
+                                row[k + c][s] = nonzero ? eliminated : smaller[c];
+                            }
+                            for (int c = 0; c < kWidth; ++c)
+                            {
+                                pivot[c][s] = larger[c];
+                            }
+                        }
+                    }
+
+                    Real (*current)[W] = pivotal[r % kSlots];
+                    for (int s = 0; s < W; ++s)
+                    {
+                        row[H][s] = row[H][s] == zero ? pivmin : row[H][s];
+                        int oldSigns = 0;
+                        for (int k = 0; k < H; ++k)
+                        {
+                            oldSigns ^= static_cast<int>(pivots[k][0][s] < zero);
+                        }
+                        const int newSign = row[H][s] < zero;
+                        counts[s] += (negativeRatio[s] ^ oldSigns) ^ newSign;
+                        for (int c = 0; c < kWidth; ++c)
+                        {
+                            current[c][s] = row[H + c][s];
+                        }
+                    }
+                }
+                for (int s = 0; s < W; ++s)
+                {
+                    below[s] = counts[s];
+                }
+    }
+};
+
+template <int W>
+static void heldCopy(const SymmetricBand<2> &band, const double *x, const double &pivmin, Index *below)
+{
+    CopyHolder<2>::countBatch<W>(band, x, pivmin, below);
+}
+
+// ---- third round: generic forms (any H) of what the second round found -----------------------------------
+// icpx (Varuna, second round): building row r from an array of its entries in one loop over the shifts with a
+// loop over the entries inside (m:rows) costs most (W = 4: 7.38 against 6.10 ns), the array of pointers costs at
+// W = 8 (8.56 against 7.80), the slot at every use and the int parity a little (8.00, 8.19). So here: the row set
+// up entry by entry, each entry in its own loop over the shifts (the entry outside, a constant inside), and the
+// signs of the old pivots in a loop of their own.
+
+enum class Rows
+{
+    ShiftsOuter,  ///< one loop over the shifts, the entries inside (N6b1)
+    EntriesOuter  ///< one loop over the shifts per entry
+};
+
+template <int H, int W, Rows kRows, Pivots kPivots, bool kChain>
+static void generic3(const SymmetricBand<H> &band, const double *x, const double &pivmin, Index *below)
+{
+    static_assert(kPivots != Pivots::Named, "no named pointers for any H");
+    using Real = double;
+    constexpr int kWidth = 2 * H + 1;
+    constexpr int kRow = 3 * H + 1;
+    constexpr int kSlots = H + 1;
+    const Index n = band.n;
+    const Real zero(0.0);
+    Real pivotal[kSlots][kWidth][W];
+    for (auto &pivotalRow : pivotal)
+    {
+        for (auto &value : pivotalRow)
+        {
+            for (Real &shift : value)
+            {
+                shift = zero;
+            }
+        }
+    }
+    Index counts[W] = {};
+    for (Index r = 0; r < n; ++r)
+    {
+        Real (*pivots[H])[W];
+        if constexpr (kPivots == Pivots::Array)
+        {
+            for (int k = 0; k < H; ++k)
+            {
+                pivots[k] = pivotal[(r + 1 + k) % kSlots];
+            }
+        }
+        const auto pivotRow = [&](int k) -> Real (*)[W] {
+            if constexpr (kPivots == Pivots::Array)
+            {
+                return pivots[k];
+            }
+            else
+            {
+                return pivotal[(r + 1 + k) % kSlots];
+            }
+        };
+        // The signs of the old pivots: a chain of != from row r-1 down (for H = 2 the old expression), or an int
+        // parity.
+        const auto oldSignsOf = [&](int s) -> int {
+            if constexpr (kChain)
+            {
+                bool parity = pivotRow(H - 1)[0][s] < zero;
+                for (int k = H - 2; k >= 0; --k)
+                {
+                    parity = parity != (pivotRow(k)[0][s] < zero);
+                }
+                return parity;
+            }
+            else
+            {
+                int parity = 0;
+                for (int k = 0; k < H; ++k)
+                {
+                    parity ^= static_cast<int>(pivotRow(k)[0][s] < zero);
+                }
+                return parity;
+            }
+        };
+        Real row[kRow][W];
+        int negativeRatio[W];
+        if constexpr (kRows == Rows::EntriesOuter)
+        {
+            for (int c = 0; c < kRow; ++c)
+            {
+                const Real value = c < kWidth ? Real(entryOf(band, r, c)) : zero;
+                if (c == H)
+                {
+                    for (int s = 0; s < W; ++s)
+                    {
+                        row[c][s] = value - x[s];
+                    }
+                }
+                else
+                {
+                    for (int s = 0; s < W; ++s)
+                    {
+                        row[c][s] = value;
+                    }
+                }
+            }
+            for (int s = 0; s < W; ++s)
+            {
+                negativeRatio[s] = oldSignsOf(s);
+            }
+        }
+        else
+        {
+            Real entries[kWidth];
+            for (int c = 0; c < kWidth; ++c)
+            {
+                entries[c] = Real(entryOf(band, r, c));
+            }
+            for (int s = 0; s < W; ++s)
+            {
+                for (int c = 0; c < kRow; ++c)
+                {
+                    row[c][s] = c < kWidth ? (c == H ? entries[c] - x[s] : entries[c]) : zero;
+                }
+                negativeRatio[s] = oldSignsOf(s);
+            }
+        }
+        for (int k = 0; k < H; ++k)
+        {
+            if (r < H - k)
+            {
+                continue;
+            }
+            Real (*pivot)[W] = pivotRow(k);
+            for (int s = 0; s < W; ++s)
+            {
+                const bool exchange = std::abs(row[k][s]) > std::abs(pivot[0][s]);
+                Real larger[kWidth];
+                Real smaller[kWidth];
+                for (int c = 0; c < kWidth; ++c)
+                {
+                    const Real rowEntry = row[k + c][s];
+                    const Real pivotEntry = pivot[c][s];
+                    larger[c] = exchange ? rowEntry : pivotEntry;
+                    smaller[c] = exchange ? pivotEntry : rowEntry;
+                }
+                negativeRatio[s] ^= static_cast<int>(exchange);
+                const bool nonzero = !(larger[0] == zero);
+                const Real m = nonzero ? smaller[0] / larger[0] : zero;
+                row[k][s] = smaller[0];
+                for (int c = 1; c < kWidth; ++c)
+                {
+                    const Real eliminated = smaller[c] - m * larger[c];
+                    row[k + c][s] = nonzero ? eliminated : smaller[c];
+                }
+                for (int c = 0; c < kWidth; ++c)
+                {
+                    pivot[c][s] = larger[c];
+                }
+            }
+        }
+        Real (*current)[W] = pivotal[r % kSlots];
+        for (int s = 0; s < W; ++s)
+        {
+            row[H][s] = row[H][s] == zero ? pivmin : row[H][s];
+            const int oldSigns = oldSignsOf(s);
+            const int newSign = row[H][s] < zero;
+            counts[s] += (negativeRatio[s] ^ oldSigns) ^ newSign;
+            for (int c = 0; c < kWidth; ++c)
+            {
+                current[c][s] = row[H + c][s];
+            }
+        }
+    }
+    for (int s = 0; s < W; ++s)
+    {
+        below[s] = counts[s];
+    }
+}
+
+#define GENERIC3(rows, pivots, chain) \
+    {generic3<2, 2, rows, pivots, chain>, generic3<2, 4, rows, pivots, chain>, generic3<2, 8, rows, pivots, chain>}
+
 // ---- timing ----------------------------------------------------------------------------------------------
 
 using Kernel = void (*)(const SymmetricBand<2> &, const double *, const double &, Index *);
@@ -733,22 +1042,25 @@ int main(int argc, char **argv)
     {
         x = 3.0 * uniform(generator);
     }
-    const double pivmin = 1e-300;
+    // pivmin through a volatile: a constant would let the compiler specialise the variants of internal linkage
+    // (static functions, IPA constant propagation), and not the class members (current), as the library's are not.
+    volatile double pivminSource = 1e-300;
+    const double pivmin = pivminSource;
 
     const Variant variants[] = {
         {"original", {original<2>, original<4>, original<8>}},
         {"current", {current<2>, current<4>, current<8>}},
-        {"chain", {generic<2, 2, true>, generic<2, 4, true>, generic<2, 8, true>}},
-        {"inline", {generic<2, 2, false>, generic<2, 4, false>, generic<2, 8, false>}},
-        // The old code changed in one aspect (morph): the rows, the pointers, the signs.
         {"m:old", MORPH(false, Pivots::Named, true)},
         {"m:rows", MORPH(true, Pivots::Named, true)},
-        {"m:array", MORPH(false, Pivots::Array, true)},
-        {"m:inline", MORPH(false, Pivots::Inline, true)},
-        {"m:xor", MORPH(false, Pivots::Named, false)},
-        {"m:all", MORPH(true, Pivots::Array, false)},
         {"copy", {libraryCopy<2, 2>, libraryCopy<2, 4>, libraryCopy<2, 8>}},
-        {"copy+mag", {libraryCopyMagnitude<2, 2>, libraryCopyMagnitude<2, 4>, libraryCopyMagnitude<2, 8>}},
+        {"held copy", {heldCopy<2>, heldCopy<4>, heldCopy<8>}},
+        // Third round: generic forms, the row entry by entry (e), the pivotal rows inline (i) or by an array of
+        // pointers (a), the signs as a chain (c) or an int parity (x).
+        {"g:e,i,c", GENERIC3(Rows::EntriesOuter, Pivots::Inline, true)},
+        {"g:e,a,c", GENERIC3(Rows::EntriesOuter, Pivots::Array, true)},
+        {"g:e,i,x", GENERIC3(Rows::EntriesOuter, Pivots::Inline, false)},
+        {"g:e,a,x", GENERIC3(Rows::EntriesOuter, Pivots::Array, false)},
+        {"g:s,i,c", GENERIC3(Rows::ShiftsOuter, Pivots::Inline, true)},
     };
     constexpr int kWidths[] = {2, 4, 8};
     constexpr std::size_t kVariants = std::size(variants);

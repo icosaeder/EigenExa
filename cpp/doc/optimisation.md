@@ -1737,8 +1737,29 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         4.29 to 5.54 / 4.38), only "current", the same code as a member
         of BandKernels, 7 % slower (5.83 / 4.57), which no aspect of the
         code explains (moving the batched branch into a member of its
-        own did not change it either). *Pending:* Kon's run of the second
-        round with icpx.
+        own did not change it either). *Varuna* (Kon, icpx as before;
+        W = 2 / 4 / 8): original 9.65 / 6.03 / 7.79, current 7.11 / 8.76 /
+        9.26, m:old 9.58 / 6.10 / 7.80, m:rows 9.05 / 7.38 / 8.44, m:array
+        9.43 / 6.06 / 8.56, m:inline 9.55 / 6.14 / 8.00, m:xor 9.67 / 6.13
+        / 8.19, m:all 8.95 / 8.13 / 8.34, copy 8.97 / 8.12 / 8.46. So with
+        icpx the code, not the class: copy is as slow as current at W = 8
+        and as m:all. The row built from an array of its entries in one
+        loop over the shifts costs most at W = 4 (+21 %), the array of
+        pointers at W = 8 (+10 %), the slot at every use and the int
+        parity a little (+3, +5 % at W = 8). GCC's 7 % for the member:
+        IPA-SRA (GCC passes the members of the band reference separately
+        to a clone, `.isra.0`, of the member but not of the free
+        function); with `-fno-ipa-sra` current is as fast as the old code
+        (5.42 / 4.34). Pivmin now comes from a volatile, so that no variant
+        is specialised for a constant (no change in the timings). Third
+        round: generic forms (any H) without the two costly aspects, the
+        row set up entry by entry, each entry in a loop of its own over
+        the shifts (g:e), against N6b1's (g:s), the pivotal rows inline
+        (i) or by the array (a), the signs as the chain (c) or the int
+        parity (x); "held copy" the copy as a static member of a class
+        template (GCC's IPA-SRA case). GCC: every g: as fast as the old
+        code (5.30 / 4.27 to 5.62 / 4.36), held copy 5.83 / 4.57.
+        *Pending:* Kon's run of the third round with icpx.
       - `tests/test_band_kernels.cpp` (CTest `band_kernels`) replaces
         `test_pentadiagonal_kernels`: the same checks (counts, the batched
         counts, the solves against DGBTRF / DGBTRS with kl = ku = H,
