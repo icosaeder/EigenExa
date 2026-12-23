@@ -99,10 +99,15 @@ add_test(NAME quad_double COMMAND test_quad_double)
 # (the reduction of the test matrices needs MPI).
 add_executable(test_band_kernels test_band_kernels.cpp)
 target_link_libraries(test_band_kernels PRIVATE eigenexa_test_support)
-add_test(NAME band_kernels
-         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
-                 $<TARGET_FILE:test_band_kernels> ${MPIEXEC_POSTFLAGS})
-set_tests_properties(band_kernels PROPERTIES PROCESSORS 1 ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 1200)
+# In two parts, which ctest -j runs side by side: the half-bandwidths up to 8,
+# and those above (about 2 and 8 minutes on one core of the sandbox).
+foreach(part narrow wide)
+    add_test(NAME band_kernels.${part}
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                     $<TARGET_FILE:test_band_kernels> ${MPIEXEC_POSTFLAGS} ${part})
+    set_tests_properties(band_kernels.${part} PROPERTIES PROCESSORS 1 ENVIRONMENT "OMP_NUM_THREADS=1"
+                         TIMEOUT 1200)
+endforeach()
 
 # --- Route P's stage (src/BisectAndInvIter.hpp; optimisation.md, 6.4), part
 # by part: so far up to the 212-bit path and its safety net (S3 to S8). Also

@@ -1783,7 +1783,29 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         array bounds" for the pivotal row taken from the array, then "not
         beneficial"); in the assembly the original's loops are packed
         (vfnmadd231pd, vgatherqpd), copy's scalar (175 vmovsd). icpx's
-        pattern differs (there the g:*,i,* forms are slow too).
+        pattern differs (there the g:*,i,* forms are slow too). *icpx*
+        (Kon, Varuna, icpx 2026.2.1; remarks and assembly): no loop over
+        the shifts vectorised by the loop vectoriser (no remark from it);
+        only full unrolling plus straight-line (SLP) vectorisation. The
+        original at W = 4: the loops over k and the shifts fully
+        unrolled, the row in registers, the exchange without a branch
+        (compare into a mask register, masked moves); the only branch the
+        rare zero pivot. copy and current at W = 4: the loop over k not
+        unrolled, the row on the stack, and the exchange a conditional
+        branch choosing between two sets of addresses; whether to
+        exchange depends on the data, so the branch is often mispredicted.
+        The original at W = 8 compiles to the same branch, which explains
+        why it is slower at W = 8 than at W = 4 (7.79 against 6.03). copy
+        and current at W = 8: also the loop over the shifts not unrolled,
+        the update vectorised across the entries of the row instead of
+        the shifts (gathers with a stride of W, a scatter), plus the same
+        branch. current against copy: the end of each row (pivmin, signs,
+        count) vectorised in copy (a masked load), scalar with a branch
+        per shift in current; the source is the same, so a heuristic of
+        the compiler that the linkage (internal function against inline
+        member) changes. So the slowdown is in icpx's unrolling and
+        if-conversion decisions, not in the arithmetic; consistent with
+        the decision to accept it.
       - `tests/test_band_kernels.cpp` (CTest `band_kernels`) replaces
         `test_pentadiagonal_kernels`: the same checks (counts, the batched
         counts, the solves against DGBTRF / DGBTRS with kl = ku = H,
@@ -1806,6 +1828,54 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
       - Unchanged results: the solver's digests (`benchmark_solver
         --digest`, BI2; n = 1500 on 1 and 4 processes, 1200 degenerate
         and cluster_1e-14, 900 double on 2) the same bits as before.
+      - *Reviewed (Kon): OK; the icpx slowdown of the batched count at
+        H = 2 accepted (above). Committed.*
+    - **N6b2**: the BI2 stage on a band of half-bandwidth h. Decided
+      (Kon, 2026-12-23):
+      - (B) the stage is not a template: it holds h at run time, and every
+        kernel call goes through one dispatch (a switch over the supported
+        H calling `BandKernels<H>`); only the kernels are compiled per H.
+        (A), the stage a template in H, would compile its ~3000 lines,
+        nearly all independent of H, once per H. Kon's concern, that a
+        switch is easily forgotten when an H is added or removed: the
+        supported H are listed once (`SupportedHalfBandwidths`), and the
+        dispatch, the largest H and the tests follow from that list.
+      - The supported h: 2, 3, 4, 6, 8, 12, 16, 24, 32 for now; those
+        that N6c finds not to pay are removed.
+      - Steps, each with the digests at h = 2 bit for bit: **N6b2a** the
+        run-time band, factors and dispatch; **N6b2b** the stage on it
+        (the cut and Gershgorin's discs for h, the memory estimate, h = 2
+        from `PentaSolver`; `PentadiagonalKernels.hpp` removed, with
+        `TestBands`, the tests and `benchmark_count`, which gets `--h`);
+        **N6b2c** the stage's tests for h > 2 (generated bands against
+        LAPACK, accuracy, independence of processes and threads). The
+        precision constants (`kGroupGap`, `kRayleighResidual`,
+        `kIsolationLimit`) stay unless N6b2c's tests show otherwise
+        (N6b1: backward errors at most 3.5 u_dd for every H).
+    - **N6b2a** *(for Kon's review)*: the half-bandwidth at run time.
+      - `src/BandKernels.hpp`: `SupportedHalfBandwidths` (a
+        `std::integer_sequence` of the supported H, the one list),
+        `kMaxHalfBandwidth` (its largest, 32); `Band` (the view with h at
+        run time: n, h, d, o[kMaxHalfBandwidth], `fixed<H>()` gives the
+        `SymmetricBand<H>`); `BandFactors<Real>` without the template
+        parameter H, recording the h of the kernels that factorised;
+        `BandDispatch` with count, countBatch, factorise, solve (by the
+        factors' h), apply, rayleigh and `isSupported(h)`, by a fold over
+        the list. An h not in the list aborts the process (a programming
+        error: N6b2b's stage checks h first, with `Log::fail`).
+      - `tests/test_band_kernels.cpp`: every H of the list (24 and 32
+        added, with n up to 80), and 5. the dispatch against
+        `BandKernels<H>` bit for bit on every matrix (counts in the three
+        types, countBatch, the factors in double-double and h, solve,
+        apply, rayleigh), `isSupported` for h = 0 .. 33. Two CTests,
+        `band_kernels.narrow` (H <= 8, 2 minutes in the sandbox) and
+        `band_kernels.wide` (H > 8, 8 minutes), which ctest -j runs side
+        by side (13 minutes as one test with n up to 120 at H = 24, 32).
+      - Measured at H = 24 and 32 (the solves' worst over all matrices):
+        backward errors 3.69 and 3.80 eps, 3.42 and 5.06 u_dd, 1.00 u_qd;
+        against LAPACK 1.03 n eps kappa; inverse iteration 14 eps ||T||:
+        no growth with H worth the name, so N6b2c can keep the constants
+        unless its own tests say otherwise.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

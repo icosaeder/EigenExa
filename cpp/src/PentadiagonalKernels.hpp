@@ -43,7 +43,7 @@ struct PentadiagonalBand
 
 /// The factors of T - x I from PentadiagonalKernels::factorise, for solves.
 template <class Real>
-using PentadiagonalFactors = BandFactors<Real, 2>;
+using PentadiagonalFactors = BandFactors<Real>;
 
 /// The kernels on the pentadiagonal T: BandKernels<2> (stateless: static members only).
 class PentadiagonalKernels

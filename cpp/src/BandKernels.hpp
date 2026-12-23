@@ -50,6 +50,14 @@
  * divisions (the factorisation storing 3H + 1 numbers), solve about 6H
  * flops and 1 division, apply 4H + 1. Workspace of a factorisation:
  * 3H + 1 Real and H bytes per row (BandFactors).
+ *
+ * The half-bandwidth at run time (N6b2a; Kon: decision B). BI2 holds h at
+ * run time, as Band (a view of T with h off-diagonals); BandDispatch calls
+ * BandKernels<H> for H = h, one switch per call (negligible against its
+ * O(n) work). The supported half-bandwidths are listed once, in
+ * SupportedHalfBandwidths: the dispatch, kMaxHalfBandwidth and the tests
+ * follow from that list. The factors record their h, so a solve goes to the
+ * kernels that factorised.
  */
 #pragma once
 
@@ -58,9 +66,14 @@
 
 #include "EigenExa/Types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace EigenExa
@@ -86,11 +99,12 @@ struct SymmetricBand
     std::array<const double *, H> o{};
 };
 
-/// The factors of T - x I from BandKernels<H>::factorise, for solves.
-template <class Real, int H>
+/// The factors of T - x I from BandKernels<H>::factorise, for solves (of BandKernels<h>).
+template <class Real>
 struct BandFactors
 {
     Index n = 0;
+    int h = 0;                             ///< The half-bandwidth H of the kernels that factorised
     std::vector<Real> upper;               ///< 2H + 1 per row: pivotal row r, columns r .. r+2H
     std::vector<Real> multiplier;          ///< H per row: of row r against the pivotal rows r-H .. r-1
     std::vector<std::uint8_t> exchanged;   ///< H per row: whether row r was exchanged with them first
@@ -174,13 +188,14 @@ public:
      */
     template <class Real>
     static Index eliminate(const SymmetricBand<H> &band, const Real &x, const Real &pivmin,
-                           BandFactors<Real, H> *factors)
+                           BandFactors<Real> *factors)
     {
         const Index n = band.n;
         const Real zero(0.0);
         if (factors != nullptr)
         {
             factors->n = n;
+            factors->h = H;
             factors->upper.assign(static_cast<std::size_t>(kWidth * n), zero);
             factors->multiplier.assign(static_cast<std::size_t>(H * n), zero);
             factors->exchanged.assign(static_cast<std::size_t>(H * n), 0);
@@ -447,7 +462,7 @@ public:
     /// The factors of T - x I into @p factors; returns the count as eliminate().
     template <class Real>
     static Index factorise(const SymmetricBand<H> &band, const Real &x, const Real &pivmin,
-                           BandFactors<Real, H> &factors)
+                           BandFactors<Real> &factors)
     {
         return eliminate<Real>(band, x, pivmin, &factors);
     }
@@ -455,10 +470,12 @@ public:
     /**
      * @brief Solves (T - x I) y = b in place in @p b (n elements) with the
      *        factors of factorise(): the elimination's row operations on b,
-     *        then back substitution with the pivotal rows.
+     *        then back substitution with the pivotal rows. The factors must
+     *        be of BandKernels<H> (factors.h == H; BandDispatch::solve
+     *        chooses by it).
      */
     template <class Real>
-    static void solve(const BandFactors<Real, H> &factors, Real *b)
+    static void solve(const BandFactors<Real> &factors, Real *b)
     {
         const Index n = factors.n;
         for (Index r = 0; r < n; ++r)
@@ -519,6 +536,158 @@ public:
             zTz = zTz + z[r] * value;
             zz = zz + z[r] * z[r];
         }
+    }
+};
+
+/**
+ * The half-bandwidths that Band and BandDispatch support (N6b2; Kon: 2 to 32
+ * for now, those that N6c finds not to pay will be removed). The one list:
+ * the dispatch, kMaxHalfBandwidth and the tests follow from it. Ascending.
+ */
+using SupportedHalfBandwidths = std::integer_sequence<int, 2, 3, 4, 6, 8, 12, 16, 24, 32>;
+
+/// The largest supported half-bandwidth: the size of Band::o.
+inline constexpr int kMaxHalfBandwidth = []<int... Hs>(std::integer_sequence<int, Hs...>) {
+    return std::max({Hs...});
+}(SupportedHalfBandwidths{});
+
+/**
+ * @brief The symmetric band T of half-bandwidth h, h at run time (a view;
+ *        the arrays are not owned): d[i] = T(i, i), o[k-1][i] = T(i, i+k) for
+ *        k = 1 .. h, n elements each, zero-padded as SymmetricBand's; o[k-1]
+ *        for k > h is unused.
+ */
+struct Band
+{
+    Index n = 0;
+    int h = 0;
+    const double *d = nullptr;
+    std::array<const double *, kMaxHalfBandwidth> o{};
+
+    /// The view for BandKernels<H> (H = h).
+    template <int H>
+    SymmetricBand<H> fixed() const
+    {
+        SymmetricBand<H> band;
+        band.n = n;
+        band.d = d;
+        for (int k = 0; k < H; ++k)
+        {
+            band.o[static_cast<std::size_t>(k)] = o[static_cast<std::size_t>(k)];
+        }
+        return band;
+    }
+};
+
+/**
+ * BandKernels<H> for H = h of a Band (or of the factors) at run time
+ * (stateless: static members only). The members are BandKernels'; h must be
+ * supported (isSupported(); BI2 checks it before), else the process aborts.
+ */
+class BandDispatch
+{
+private:
+    /// An unsupported h: a programming error (the callers check isSupported() first).
+    [[noreturn]] static void unsupported(int h)
+    {
+        std::fprintf(stderr, "BandDispatch: half-bandwidth %d is not supported\n", h);
+        std::abort();
+    }
+
+    /// f(std::integral_constant<int, H>{}) for H = h of SupportedHalfBandwidths; its result.
+    template <class Result, class Function, int... Hs>
+    static Result visit(int h, Function &&f, std::integer_sequence<int, Hs...>)
+    {
+        if constexpr (std::is_void_v<Result>)
+        {
+            const bool found = ((h == Hs ? (f(std::integral_constant<int, Hs>{}), true) : false) || ...);
+            if (!found)
+            {
+                unsupported(h);
+            }
+        }
+        else
+        {
+            Result result{};
+            const bool found =
+                ((h == Hs ? (result = f(std::integral_constant<int, Hs>{}), true) : false) || ...);
+            if (!found)
+            {
+                unsupported(h);
+            }
+            return result;
+        }
+    }
+
+    template <class Result, class Function>
+    static Result visit(int h, Function &&f)
+    {
+        return visit<Result>(h, std::forward<Function>(f), SupportedHalfBandwidths{});
+    }
+
+public:
+    BandDispatch() = delete;
+
+    /// Whether @p h is one of SupportedHalfBandwidths.
+    static constexpr bool isSupported(int h)
+    {
+        return []<int... Hs>(int value, std::integer_sequence<int, Hs...>) {
+            return ((value == Hs) || ...);
+        }(h, SupportedHalfBandwidths{});
+    }
+
+    /// BandKernels<h>::count.
+    template <class Real>
+    static Index count(const Band &band, const Real &x, const Real &pivmin)
+    {
+        return visit<Index>(band.h, [&]<int H>(std::integral_constant<int, H>) {
+            return BandKernels<H>::template count<Real>(band.fixed<H>(), x, pivmin);
+        });
+    }
+
+    /// BandKernels<h>::countBatch.
+    template <class Real, int W>
+    static void countBatch(const Band &band, const Real *x, const Real &pivmin, Index *below)
+    {
+        visit<void>(band.h, [&]<int H>(std::integral_constant<int, H>) {
+            BandKernels<H>::template countBatch<Real, W>(band.fixed<H>(), x, pivmin, below);
+        });
+    }
+
+    /// BandKernels<h>::factorise.
+    template <class Real>
+    static Index factorise(const Band &band, const Real &x, const Real &pivmin, BandFactors<Real> &factors)
+    {
+        return visit<Index>(band.h, [&]<int H>(std::integral_constant<int, H>) {
+            return BandKernels<H>::template factorise<Real>(band.fixed<H>(), x, pivmin, factors);
+        });
+    }
+
+    /// BandKernels<factors.h>::solve.
+    template <class Real>
+    static void solve(const BandFactors<Real> &factors, Real *b)
+    {
+        visit<void>(factors.h, [&]<int H>(std::integral_constant<int, H>) {
+            BandKernels<H>::template solve<Real>(factors, b);
+        });
+    }
+
+    /// BandKernels<h>::apply.
+    template <class Real>
+    static void apply(const Band &band, const Real *z, Real *y)
+    {
+        visit<void>(band.h, [&]<int H>(std::integral_constant<int, H>) {
+            BandKernels<H>::template apply<Real>(band.fixed<H>(), z, y);
+        });
+    }
+
+    /// BandKernels<h>::rayleigh.
+    template <class Real>
+    static void rayleigh(const Band &band, const Real *z, Real &zTz, Real &zz)
+    {
+        visit<void>(band.h, [&]<int H>(std::integral_constant<int, H>) {
+            BandKernels<H>::template rayleigh<Real>(band.fixed<H>(), z, zTz, zz);
+        });
     }
 };
 

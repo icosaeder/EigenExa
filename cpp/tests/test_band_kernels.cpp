@@ -2,8 +2,9 @@
  * @file test_band_kernels.cpp
  * @brief Tests of BI2's kernels on a symmetric band of half-bandwidth H
  *        (src/BandKernels.hpp; optimisation.md, 6.4, steps S2 and S7, and N6,
- *        step N6b1), in double, in double-double and in quad-double, for
- *        H = 2, 3, 4, 6, 8, 12, 16.
+ *        steps N6b1 and N6b2a), in double, in double-double and in
+ *        quad-double, for every H of SupportedHalfBandwidths (2, 3, 4, 6, 8,
+ *        12, 16, 24, 32).
  *
  * The matrices, on one process (the reduction needs MPI):
  *  - every H: every matrix of TestBands::all (23 kinds of pentadiagonal T,
@@ -16,11 +17,12 @@
  *    n > 2H + 1, the rest clustered); "tridiagonal band" (only the first
  *    diagonal, random); "outer band" (only the H-th diagonal, random: the
  *    eliminations exchange rows at every step);
- * for n = 1, 2, 3, 7, 64, 200 (H > 4: 1, 2, 3, 7, 40, 120), with ||T|| the
+ * for n = 1, 2, 3, 7, 64, 200 (H > 4: 1, 2, 3, 7, 40, 120; H > 16: 1, 2, 3,
+ * 7, 40, 80, so that the quad-double checks take minutes), with ||T|| the
  * largest row sum of |T| and the reference eigenvalues by LAPACK's DSYEVD of
  * the dense T. The bounds of the solves and of inverse iteration grow with
  * the bandwidth, by g = max(1, H^2 / 8) (1 at H = 2, then 1.125, 2, 4.5, 8,
- * 18, 32 at H = 3, 4, 6, 8, 12, 16): Gaussian elimination with partial
+ * 18, 32, 72, 128 at H = 3, 4, 6, 8, 12, 16, 24, 32): Gaussian elimination with partial
  * pivoting of a band is backward stable with a growth that depends on the
  * bandwidth only (N6a1 and N6a5 measured backward errors of about 1, 5,
  * 100, 55 eps at H = 2, 8, 12, 16 on random bands of n = 300, at shifts on
@@ -65,8 +67,15 @@
  *     8 n eps ||T|| ||z||_2^2 and z^T z exactly the sum of squares formed in
  *     the same order; in double-double and quad-double the same quantities
  *     agree with the double ones within these bounds.
+ *  5. the run-time dispatch (N6b2a): BandDispatch on the Band view of T
+ *     (h = H) gives BandKernels<H>'s results bit for bit: count in double,
+ *     double-double and quad-double at the shifts of 1, countBatch (W = 8),
+ *     factorise and solve in double-double (the factors equal, h recorded),
+ *     apply and rayleigh in double; BandDispatch::isSupported holds exactly
+ *     for the supported H (checked once, for 0 .. kMaxHalfBandwidth + 1).
  * Rank 0 prints the worst value of every measure per H. Returns 0 if all
- * checks pass.
+ * checks pass. Argument "narrow": only H <= 8; "wide": only H > 8 (CTest
+ * runs the two as band_kernels.narrow and band_kernels.wide); none: all.
  */
 #include "Checks.hpp"
 #include "DoubleDouble.hpp"
@@ -84,9 +93,11 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 extern "C"
@@ -177,6 +188,7 @@ private:
         double apply = 0.0, rayleigh = 0.0;             // in their bounds' units
         int counts = 0, solves = 0;
         int batchedCounts = 0;
+        int dispatched = 0;  // shifts of the dispatch's comparisons
     };
 
     static Worst m_worst;
@@ -475,7 +487,7 @@ private:
     static std::vector<Real> kernelSolve(const Band &band, double x, const std::vector<double> &b, double tNorm,
                                          int steps = 1)
     {
-        BandFactors<Real, H> factors;
+        BandFactors<Real> factors;
         Kernels::template factorise<Real>(band.view(), Real(x), Real(solvePivmin<Real>(tNorm)), factors);
         std::vector<Real> y(b.begin(), b.end());
         for (int step = 0; step < steps; ++step)
@@ -693,6 +705,98 @@ private:
         m_worst.rayleigh = std::max(m_worst.rayleigh, rayleighWorst);
     }
 
+    // ---- 5. The run-time dispatch ---------------------------------------------------------
+
+    /// The Band view of T (h = H) for BandDispatch.
+    static EigenExa::Band runtimeView(const Band &band)
+    {
+        EigenExa::Band view;
+        view.n = band.n;
+        view.h = H;
+        view.d = band.d.data();
+        for (int k = 0; k < H; ++k)
+        {
+            view.o[static_cast<std::size_t>(k)] = band.o[static_cast<std::size_t>(k)].data();
+        }
+        return view;
+    }
+
+    /// The bits of a number, for the comparisons bit for bit.
+    static bool same(double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; }
+    static bool same(const DoubleDouble &a, const DoubleDouble &b) { return same(a.hi, b.hi) && same(a.lo, b.lo); }
+
+    static void checkDispatch(const Band &band, double tNorm)
+    {
+        const Index n = band.n;
+        const std::string where = band.name + ", n = " + std::to_string(n) + ": BandDispatch";
+        const EigenExa::Band view = runtimeView(band);
+        const double pivmin = kEps * kEps * std::max(tNorm, std::numeric_limits<double>::min());
+        int differ = 0;
+        std::vector<double> shifts;
+        for (const auto &[x, expected] : clearShifts(band, tNorm))
+        {
+            shifts.push_back(x);
+        }
+        shifts.push_back(-2.0 * std::max(tNorm, 1.0));
+        for (const double x : shifts)
+        {
+            differ += BandDispatch::count<double>(view, x, pivmin) !=
+                      Kernels::template count<double>(band.view(), x, pivmin);
+            differ += BandDispatch::count<DoubleDouble>(view, DoubleDouble(x), DoubleDouble(pivmin)) !=
+                      Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin));
+            differ += BandDispatch::count<QuadDouble>(view, QuadDouble(x), QuadDouble(pivmin)) !=
+                      Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin));
+        }
+        for (std::size_t start = 0; start < shifts.size(); start += 8)
+        {
+            std::array<double, 8> x{};
+            std::array<Index, 8> viaDispatch{}, direct{};
+            for (std::size_t j = 0; j < x.size(); ++j)
+            {
+                x[j] = shifts[start + j < shifts.size() ? start + j : start];
+            }
+            BandDispatch::countBatch<double, 8>(view, x.data(), pivmin, viaDispatch.data());
+            Kernels::template countBatch<double, 8>(band.view(), x.data(), pivmin, direct.data());
+            differ += viaDispatch != direct ? 1 : 0;
+        }
+        if (n > 0)
+        {
+            const DoubleDouble x(shifts.front()), pivminDD(solvePivmin<DoubleDouble>(tNorm));
+            BandFactors<DoubleDouble> viaDispatch, direct;
+            differ += BandDispatch::factorise<DoubleDouble>(view, x, pivminDD, viaDispatch) !=
+                      Kernels::template factorise<DoubleDouble>(band.view(), x, pivminDD, direct);
+            differ += viaDispatch.h != H || direct.h != H || viaDispatch.n != n;
+            for (std::size_t i = 0; i < direct.upper.size(); ++i)
+            {
+                differ += same(viaDispatch.upper[i], direct.upper[i]) ? 0 : 1;
+            }
+            for (std::size_t i = 0; i < direct.multiplier.size(); ++i)
+            {
+                differ += same(viaDispatch.multiplier[i], direct.multiplier[i]) ? 0 : 1;
+            }
+            differ += viaDispatch.exchanged != direct.exchanged;
+            const std::vector<double> b = hashVector(n, 37);
+            std::vector<DoubleDouble> y1(b.begin(), b.end()), y2(b.begin(), b.end());
+            BandDispatch::solve<DoubleDouble>(viaDispatch, y1.data());
+            Kernels::template solve<DoubleDouble>(direct, y2.data());
+            std::vector<double> t1(static_cast<std::size_t>(n)), t2(static_cast<std::size_t>(n));
+            BandDispatch::apply<double>(view, b.data(), t1.data());
+            Kernels::template apply<double>(band.view(), b.data(), t2.data());
+            double a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
+            BandDispatch::rayleigh<double>(view, b.data(), a1, z1);
+            Kernels::template rayleigh<double>(band.view(), b.data(), a2, z2);
+            for (Index i = 0; i < n; ++i)
+            {
+                differ += same(y1[static_cast<std::size_t>(i)], y2[static_cast<std::size_t>(i)]) ? 0 : 1;
+                differ += same(t1[static_cast<std::size_t>(i)], t2[static_cast<std::size_t>(i)]) ? 0 : 1;
+            }
+            differ += same(a1, a2) && same(z1, z2) ? 0 : 1;
+        }
+        m_worst.dispatched += static_cast<int>(shifts.size());
+        Checks::check(differ == 0, where + ": " + std::to_string(differ) + " results differ from BandKernels<" +
+                                       std::to_string(H) + ">'s");
+    }
+
     /// The identity with x = 1: every pivot exactly zero, replaced by pivmin; y must be finite.
     static void checkSingular()
     {
@@ -731,8 +835,9 @@ public:
     {
         m_worst = Worst{};
         const ProcessGrid grid(MPI_COMM_SELF, GridOrder::ColumnMajor);
-        const std::vector<Index> sizes = H <= 4 ? std::vector<Index>{1, 2, 3, 7, 64, 200}
-                                                : std::vector<Index>{1, 2, 3, 7, 40, 120};
+        const std::vector<Index> sizes = H <= 4    ? std::vector<Index>{1, 2, 3, 7, 64, 200}
+                                         : H <= 16 ? std::vector<Index>{1, 2, 3, 7, 40, 120}
+                                                   : std::vector<Index>{1, 2, 3, 7, 40, 80};
         for (const Index n : sizes)
         {
             std::vector<Band> bands;
@@ -756,14 +861,15 @@ public:
                 checkSolves(band, tNorm);
                 checkInverseIteration(band, tNorm);
                 checkProducts(band, tNorm);
+                checkDispatch(band, tNorm);
             }
         }
         checkSingular();
         if (rank == 0)
         {
             std::printf("H = %d: %d batched counts against count(); %d counts, %d solves (each in double, "
-                        "double-double and quad-double); worst values:\n",
-                        H, m_worst.batchedCounts, m_worst.counts, m_worst.solves);
+                        "double-double and quad-double); BandDispatch at %d shifts; worst values:\n",
+                        H, m_worst.batchedCounts, m_worst.counts, m_worst.solves, m_worst.dispatched);
             std::printf("  backward error of the solves   %6.2f eps   %6.2f u_dd   %6.2f u_qd   (bounds %.0f)\n",
                         m_worst.backwardDouble, m_worst.backwardDD, m_worst.backwardQD, 16.0 * kGrowth);
             std::printf("  against LAPACK's band solver   %6.3f, %6.3f, %6.3f n eps kappa   (bound %.0f)\n",
@@ -788,14 +894,23 @@ int main(int argc, char **argv)
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     using namespace EigenExa::Testing;
-    BandKernelsTest<2>::run(rank);
-    BandKernelsTest<3>::run(rank);
-    BandKernelsTest<4>::run(rank);
-    BandKernelsTest<6>::run(rank);
-    BandKernelsTest<8>::run(rank);
-    BandKernelsTest<12>::run(rank);
-    BandKernelsTest<16>::run(rank);
-    const int result = EigenExa::Testing::Checks::summarise("band kernels");
+    // The half-bandwidths of the part (see the file comment).
+    constexpr int kNarrow = 8;
+    const std::string part = argc > 1 ? argv[1] : "";
+    const auto inPart = [&part](int h) {
+        return part.empty() || (part == "narrow" && h <= kNarrow) || (part == "wide" && h > kNarrow);
+    };
+    Checks::check(part.empty() || part == "narrow" || part == "wide", "unknown part \"" + part + "\"");
+    // Every supported half-bandwidth of the part, and isSupported() exactly for all of them.
+    [rank, &inPart]<int... Hs>(std::integer_sequence<int, Hs...>) {
+        ((inPart(Hs) ? BandKernelsTest<Hs>::run(rank) : void()), ...);
+        for (int h = 0; h <= EigenExa::kMaxHalfBandwidth + 1; ++h)
+        {
+            Checks::check(EigenExa::BandDispatch::isSupported(h) == ((h == Hs) || ...),
+                          "BandDispatch::isSupported(" + std::to_string(h) + ")");
+        }
+    }(EigenExa::SupportedHalfBandwidths{});
+    const int result = EigenExa::Testing::Checks::summarise(part.empty() ? "band kernels" : "band kernels, " + part);
     MPI_Finalize();
     return result;
 }
