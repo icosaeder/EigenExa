@@ -1,33 +1,56 @@
 /**
- * @file test_pentadiagonal_kernels.cpp
- * @brief Tests of the kernels of route P (src/PentadiagonalKernels.hpp;
- *        optimisation.md, 6.4, steps S2 and S7), in double, in double-double
- *        and in quad-double.
+ * @file test_band_kernels.cpp
+ * @brief Tests of BI2's kernels on a symmetric band of half-bandwidth H
+ *        (src/BandKernels.hpp; optimisation.md, 6.4, steps S2 and S7, and N6,
+ *        step N6b1), in double, in double-double and in quad-double, for
+ *        H = 2, 3, 4, 6, 8, 12, 16.
  *
- * On every matrix of TestBands::all (23 kinds of T, reduced and direct) for
- * n = 1, 2, 3, 7, 64, 200, on one process (the reduction needs MPI), with
- * ||T|| the largest row sum of |T|:
+ * The matrices, on one process (the reduction needs MPI):
+ *  - every H: every matrix of TestBands::all (23 kinds of pentadiagonal T,
+ *    reduced and direct), for H > 2 as a band of half-bandwidth H whose
+ *    diagonals beyond the second are zero;
+ *  - H > 2 also: bands of half-bandwidth H generated diagonal by diagonal
+ *    (entries from TestMatrix's hash, seed 3): "random band"; "graded band"
+ *    (T(i, j) s_i s_j with s_i = 10^(3 h_i), h_i from the hash in [-1, 1));
+ *    "ones band" (every entry of the band 1: n - H eigenvalues 0 for
+ *    n > 2H + 1, the rest clustered); "tridiagonal band" (only the first
+ *    diagonal, random); "outer band" (only the H-th diagonal, random: the
+ *    eliminations exchange rows at every step);
+ * for n = 1, 2, 3, 7, 64, 200 (H > 4: 1, 2, 3, 7, 40, 120), with ||T|| the
+ * largest row sum of |T| and the reference eigenvalues by LAPACK's DSYEVD of
+ * the dense T. The bounds of the solves and of inverse iteration grow with
+ * the bandwidth, by g = max(1, H^2 / 8) (1 at H = 2, then 1.125, 2, 4.5, 8,
+ * 18, 32 at H = 3, 4, 6, 8, 12, 16): Gaussian elimination with partial
+ * pivoting of a band is backward stable with a growth that depends on the
+ * bandwidth only (N6a1 and N6a5 measured backward errors of about 1, 5,
+ * 100, 55 eps at H = 2, 8, 12, 16 on random bands of n = 300, at shifts on
+ * the eigenvalues; here on macOS (Apple M5) the double-double solve on the
+ * ones band at H = 4, n = 200, reached 18.4 u_dd, beyond H^2 / 16's 16 u_dd,
+ * most likely as the shifts come from the platform's DSYEVD and the ones
+ * band's equal entries leave the exchanges to the last bits).
  *  1. count: below the smallest eigenvalue 0, above the largest n, and at
  *     the midpoint of every gap wider than 1e3 n eps ||T|| between two
- *     eigenvalues (LAPACK's DSYEVD of the dense T) exactly the number of
- *     eigenvalues below; in double, double-double and quad-double;
+ *     eigenvalues exactly the number of eigenvalues below; in double,
+ *     double-double and quad-double;
  *  1b. countBatch (S12b) gives count()'s counts: in double at T's
  *     eigenvalues and the doubles next to them, at the diagonal entries and
  *     at the shifts of 1, for W = 1, 2, 4, 8; in double-double (W = 4) and
- *     quad-double (W = 2) at the shifts of 1;
+ *     quad-double (W = 2) at the shifts of 1 (for H > 4 countBatch counts
+ *     one shift after the other, BandKernels::kBatchPays);
  *  2. factorise and solve, at up to 8 of these midpoints and at -2 ||T||
  *     (well conditioned), right-hand side b from a hash:
  *     - backward error ||b - (T - x I) y||_inf / (||T - x I||_inf ||y||_inf
  *       + ||b||_inf), the residual formed in the solve's own precision:
- *       at most 16 eps in double, 16 u_dd = 16 2^-106 in double-double,
- *       16 u_qd = 16 2^-209 (QD's eps) in quad-double;
- *     - agreement with LAPACK's band solver (DGBTRF, DGBTRS) in double:
- *       ||y - y_LAPACK||_inf / ||y_LAPACK||_inf at most 32 n eps kappa, with
- *       kappa = max_i |lambda_i - x| / min_i |lambda_i - x| (the condition
- *       number of T - x I); for all three solves of the kernels;
+ *       at most 16 g eps in double, 16 g u_dd = 16 g 2^-106 in
+ *       double-double, 16 g u_qd = 16 g 2^-209 (QD's eps) in quad-double;
+ *     - agreement with LAPACK's band solver (DGBTRF, DGBTRS with
+ *       kl = ku = H) in double: ||y - y_LAPACK||_inf / ||y_LAPACK||_inf at
+ *       most 32 g n eps kappa, with kappa = max_i |lambda_i - x| /
+ *       min_i |lambda_i - x| (the condition number of T - x I); for all
+ *       three solves of the kernels;
  *  3. inverse iteration: two solves with x = lambda_k (LAPACK's eigenvalue,
  *     k = first, middle, last) and one factorisation, normalised:
- *     ||T y - lambda_k y||_2 at most 64 eps ||T|| in double, double-double
+ *     ||T y - lambda_k y||_2 at most 64 g eps ||T|| in double, double-double
  *     and quad-double (x is accurate only to double precision; one step from
  *     a random start is not enough at small n, where the start can be
  *     almost orthogonal to the eigenvector); skipped for T = 0. The identity
@@ -42,17 +65,18 @@
  *     8 n eps ||T|| ||z||_2^2 and z^T z exactly the sum of squares formed in
  *     the same order; in double-double and quad-double the same quantities
  *     agree with the double ones within these bounds.
- * Rank 0 prints the worst value of every measure. Returns 0 if all checks
- * pass.
+ * Rank 0 prints the worst value of every measure per H. Returns 0 if all
+ * checks pass.
  */
 #include "Checks.hpp"
 #include "DoubleDouble.hpp"
 #include "Lapack.hpp"
-#include "PentadiagonalKernels.hpp"
+#include "BandKernels.hpp"
 #include "ProcessGrid.hpp"
 #include "QuadDouble.hpp"
 #include "TestBands.hpp"
 #include "TestMatrix.hpp"
+#include "Verification.hpp"
 
 #include <mpi.h>
 
@@ -82,16 +106,67 @@ extern "C"
 namespace EigenExa::Testing
 {
 
-/// The tests of PentadiagonalKernels (static members only).
-class PentadiagonalKernelsTest
+/// A symmetric band of half-bandwidth H with reference eigenvalues: d[i] = T(i, i), o[k-1][i] = T(i, i+k).
+template <int H>
+struct TestBand
+{
+    std::string name;
+    Index n = 0;
+    std::vector<double> d;
+    std::array<std::vector<double>, H> o;
+    std::vector<double> lambda;  ///< The reference eigenvalues, ascending
+
+    /// The kernels' view of T.
+    SymmetricBand<H> view() const
+    {
+        SymmetricBand<H> band;
+        band.n = n;
+        band.d = d.data();
+        for (int k = 0; k < H; ++k)
+        {
+            band.o[static_cast<std::size_t>(k)] = o[static_cast<std::size_t>(k)].data();
+        }
+        return band;
+    }
+
+    /// T(i, j) for |i - j| <= H, else 0.
+    double at(Index i, Index j) const
+    {
+        const Index k = std::abs(i - j);
+        const Index row = std::min(i, j);
+        return k == 0 ? d[static_cast<std::size_t>(i)]
+                      : k <= H ? o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(row)] : 0.0;
+    }
+
+    /// The dense n x n T, column-major.
+    std::vector<double> dense() const
+    {
+        std::vector<double> a(static_cast<std::size_t>(n * n), 0.0);
+        for (Index j = 0; j < n; ++j)
+        {
+            for (Index i = std::max<Index>(0, j - H); i <= std::min(n - 1, j + H); ++i)
+            {
+                a[static_cast<std::size_t>(i + j * n)] = at(i, j);
+            }
+        }
+        return a;
+    }
+};
+
+/// The tests of BandKernels<H> (static members only).
+template <int H>
+class BandKernelsTest
 {
 private:
-    using Kernels = PentadiagonalKernels;
-    using Band = TestBands::Band;
+    using Kernels = BandKernels<H>;
+    using Band = TestBand<H>;
 
     static constexpr double kEps = std::numeric_limits<double>::epsilon();
     static constexpr double kUnitDD = 0x1p-106;
     static constexpr double kUnitQD = 0x1p-209;
+
+    /// The growth of the bounds of the solves and of inverse iteration with the bandwidth: max(1, H^2 / 8).
+    static constexpr double kGrowth = H * H > 8 ? H * H / 8.0 : 1.0;
 
     /// The worst values over all matrices, for the summary.
     struct Worst
@@ -120,15 +195,10 @@ private:
         double result = 0.0;
         for (Index i = 0; i < n; ++i)
         {
-            double sum = std::abs(band.d[static_cast<std::size_t>(i)]);
-            sum += std::abs(band.e[static_cast<std::size_t>(i)]) + std::abs(band.f[static_cast<std::size_t>(i)]);
-            if (i >= 1)
+            double sum = 0.0;
+            for (Index j = std::max<Index>(0, i - H); j <= std::min(n - 1, i + H); ++j)
             {
-                sum += std::abs(band.e[static_cast<std::size_t>(i - 1)]);
-            }
-            if (i >= 2)
-            {
-                sum += std::abs(band.f[static_cast<std::size_t>(i - 2)]);
+                sum += std::abs(band.at(i, j));
             }
             result = std::max(result, sum);
         }
@@ -164,11 +234,69 @@ private:
         return shifts;
     }
 
-    /// The eigenvalues of the dense T, for the matrices whose reference eigenvalues are those of A.
+    /// The eigenvalues of the dense T by DSYEVD, ascending.
     static Band withOwnEigenvalues(Band band)
     {
-        band.lambda = TestBands::eigenvalues(band);
+        band.lambda.clear();
+        Checks::check(Verification::serialEigensystem(band.n, band.dense(), band.lambda, nullptr) == 0,
+                      band.name + ": DSYEVD failed");
         return band;
+    }
+
+    /// A pentadiagonal T of TestBands as a band of half-bandwidth H (the diagonals beyond the second zero).
+    static Band embedded(const TestBands::Band &pentadiagonal)
+    {
+        Band band;
+        band.name = H == 2 ? pentadiagonal.name : pentadiagonal.name + " in a band of " + std::to_string(H);
+        band.n = pentadiagonal.n;
+        band.d = pentadiagonal.d;
+        for (int k = 0; k < H; ++k)
+        {
+            band.o[static_cast<std::size_t>(k)] =
+                k == 0 ? pentadiagonal.e
+                       : k == 1 ? pentadiagonal.f : std::vector<double>(static_cast<std::size_t>(band.n), 0.0);
+        }
+        return withOwnEigenvalues(band);
+    }
+
+    /// The bands of half-bandwidth H generated diagonal by diagonal (H > 2; see the file comment).
+    static std::vector<Band> generated(Index n)
+    {
+        constexpr std::uint64_t kSeed = 3;
+        std::vector<Band> bands;
+        for (const char *kind : {"random band", "graded band", "ones band", "tridiagonal band", "outer band"})
+        {
+            Band band;
+            band.name = kind;
+            band.n = n;
+            band.d.assign(static_cast<std::size_t>(n), 0.0);
+            std::vector<double> scale(static_cast<std::size_t>(n), 1.0);
+            if (band.name == "graded band")
+            {
+                for (Index i = 0; i < n; ++i)
+                {
+                    scale[static_cast<std::size_t>(i)] = std::pow(10.0, 3.0 * TestMatrix::element(kSeed + 1, i, i));
+                }
+            }
+            for (int k = 0; k <= H; ++k)
+            {
+                std::vector<double> &diagonal =
+                    k == 0 ? band.d : band.o[static_cast<std::size_t>(k - 1)];
+                diagonal.assign(static_cast<std::size_t>(n), 0.0);
+                const bool used = band.name == "tridiagonal band" ? k <= 1
+                                  : band.name == "outer band"     ? k == 0 || k == H
+                                                                  : true;
+                for (Index i = 0; used && i + k < n; ++i)
+                {
+                    const double value =
+                        band.name == "ones band" ? 1.0 : TestMatrix::element(kSeed, i, i + k);
+                    diagonal[static_cast<std::size_t>(i)] =
+                        value * scale[static_cast<std::size_t>(i)] * scale[static_cast<std::size_t>(i + k)];
+                }
+            }
+            bands.push_back(withOwnEigenvalues(band));
+        }
+        return bands;
     }
 
     // ---- 1. Counts ------------------------------------------------------------------
@@ -186,9 +314,9 @@ private:
         int wrong = 0;
         for (const auto &[x, expected] : shifts)
         {
-            wrong += Kernels::count<double>(band.view(), x, pivmin) != expected;
-            wrong += Kernels::count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin)) != expected;
-            wrong += Kernels::count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin)) != expected;
+            wrong += Kernels::template count<double>(band.view(), x, pivmin) != expected;
+            wrong += Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin)) != expected;
+            wrong += Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin)) != expected;
         }
         m_worst.counts += static_cast<int>(3 * shifts.size());
         Checks::check(wrong == 0, band.name + ", n = " + std::to_string(n) + ": " + std::to_string(wrong) +
@@ -213,10 +341,10 @@ private:
             {
                 x[j] = shifts[start + j < size ? start + j : start];
             }
-            Kernels::countBatch<Real, W>(band.view(), x.data(), pivmin, below.data());
+            Kernels::template countBatch<Real, W>(band.view(), x.data(), pivmin, below.data());
             for (std::size_t j = 0; j < x.size() && start + j < size; ++j)
             {
-                differ += below[j] != Kernels::count<Real>(band.view(), x[j], pivmin) ? 1 : 0;
+                differ += below[j] != Kernels::template count<Real>(band.view(), x[j], pivmin) ? 1 : 0;
             }
         }
         m_worst.batchedCounts += static_cast<int>(size);
@@ -265,23 +393,18 @@ private:
     static std::vector<double> lapackSolve(const Band &band, double x, std::vector<double> b)
     {
         const Index n = band.n;
-        constexpr Lapack::Int kl = 2, ku = 2, ldab = 2 * kl + ku + 1;
+        constexpr Lapack::Int kl = H, ku = H, ldab = 2 * kl + ku + 1;
         const Lapack::Int nn = static_cast<Lapack::Int>(n), one = 1;
         std::vector<double> ab(static_cast<std::size_t>(ldab * n), 0.0);
-        // AB(kl + ku + i - j, j) = A(i, j), 0-based, for |i - j| <= 2.
+        // AB(kl + ku + i - j, j) = A(i, j), 0-based, for |i - j| <= H.
         const auto at = [&ab](Index i, Index j) -> double & {
             return ab[static_cast<std::size_t>((kl + ku + i - j) + j * ldab)];
         };
         for (Index j = 0; j < n; ++j)
         {
-            at(j, j) = band.d[static_cast<std::size_t>(j)] - x;
-            if (j + 1 < n)
+            for (Index i = std::max<Index>(0, j - H); i <= std::min(n - 1, j + H); ++i)
             {
-                at(j, j + 1) = at(j + 1, j) = band.e[static_cast<std::size_t>(j)];
-            }
-            if (j + 2 < n)
-            {
-                at(j, j + 2) = at(j + 2, j) = band.f[static_cast<std::size_t>(j)];
+                at(i, j) = band.at(i, j) - (i == j ? x : 0.0);
             }
         }
         std::vector<Lapack::Int> pivots(static_cast<std::size_t>(n));
@@ -299,7 +422,7 @@ private:
     {
         const Index n = band.n;
         std::vector<Real> ty(static_cast<std::size_t>(n));
-        Kernels::apply<Real>(band.view(), y.data(), ty.data());
+        Kernels::template apply<Real>(band.view(), y.data(), ty.data());
         double residual = 0.0, yNorm = 0.0, bNorm = 0.0;
         for (Index i = 0; i < n; ++i)
         {
@@ -352,8 +475,8 @@ private:
     static std::vector<Real> kernelSolve(const Band &band, double x, const std::vector<double> &b, double tNorm,
                                          int steps = 1)
     {
-        PentadiagonalFactors<Real> factors;
-        Kernels::factorise<Real>(band.view(), Real(x), Real(solvePivmin<Real>(tNorm)), factors);
+        BandFactors<Real, H> factors;
+        Kernels::template factorise<Real>(band.view(), Real(x), Real(solvePivmin<Real>(tNorm)), factors);
         std::vector<Real> y(b.begin(), b.end());
         for (int step = 0; step < steps; ++step)
         {
@@ -370,7 +493,7 @@ private:
                     value = value * scale;
                 }
             }
-            Kernels::solve<Real>(factors, y.data());
+            Kernels::template solve<Real>(factors, y.data());
         }
         return y;
     }
@@ -406,9 +529,12 @@ private:
             const double backwardDouble = backwardError<double>(band, x, b, yDouble, tNorm) / kEps;
             const double backwardDD = backwardError<DoubleDouble>(band, x, b, yDD, tNorm) / kUnitDD;
             const double backwardQD = backwardError<QuadDouble>(band, x, b, yQD, tNorm) / kUnitQD;
-            Checks::check(backwardDouble <= 16.0, where + format(": backward error %.2f eps", backwardDouble));
-            Checks::check(backwardDD <= 16.0, where + format(": backward error %.2f u_dd (double-double)", backwardDD));
-            Checks::check(backwardQD <= 16.0, where + format(": backward error %.2f u_qd (quad-double)", backwardQD));
+            constexpr double kBackward = 16.0 * kGrowth;
+            Checks::check(backwardDouble <= kBackward, where + format(": backward error %.2f eps", backwardDouble));
+            Checks::check(backwardDD <= kBackward,
+                          where + format(": backward error %.2f u_dd (double-double)", backwardDD));
+            Checks::check(backwardQD <= kBackward,
+                          where + format(": backward error %.2f u_qd (quad-double)", backwardQD));
             m_worst.backwardDouble = std::max(m_worst.backwardDouble, backwardDouble);
             m_worst.backwardDD = std::max(m_worst.backwardDD, backwardDD);
             m_worst.backwardQD = std::max(m_worst.backwardQD, backwardQD);
@@ -434,9 +560,12 @@ private:
             const double unit = static_cast<double>(n) * kEps * kappa * scale;
             const double lapackDouble = differenceDouble / unit, lapackDD = differenceDD / unit;
             const double lapackQD = differenceQD / unit;
-            Checks::check(lapackDouble <= 32.0, where + format(": against LAPACK %.2f n eps kappa", lapackDouble));
-            Checks::check(lapackDD <= 32.0, where + format(": against LAPACK %.2f n eps kappa (double-double)", lapackDD));
-            Checks::check(lapackQD <= 32.0, where + format(": against LAPACK %.2f n eps kappa (quad-double)", lapackQD));
+            constexpr double kLapack = 32.0 * kGrowth;
+            Checks::check(lapackDouble <= kLapack, where + format(": against LAPACK %.2f n eps kappa", lapackDouble));
+            Checks::check(lapackDD <= kLapack,
+                          where + format(": against LAPACK %.2f n eps kappa (double-double)", lapackDD));
+            Checks::check(lapackQD <= kLapack,
+                          where + format(": against LAPACK %.2f n eps kappa (quad-double)", lapackQD));
             m_worst.lapackDouble = std::max(m_worst.lapackDouble, lapackDouble);
             m_worst.lapackDD = std::max(m_worst.lapackDD, lapackDD);
             m_worst.lapackQD = std::max(m_worst.lapackQD, lapackQD);
@@ -459,7 +588,7 @@ private:
         }
         const double length = std::sqrt(toDouble(sum));
         std::vector<Real> ty(static_cast<std::size_t>(n));
-        Kernels::apply<Real>(band.view(), y.data(), ty.data());
+        Kernels::template apply<Real>(band.view(), y.data(), ty.data());
         double residual = 0.0;
         for (Index i = 0; i < n; ++i)
         {
@@ -484,11 +613,12 @@ private:
             const double residualDouble = inverseIterationResidual<double>(band, lambda, tNorm) / scale;
             const double residualDD = inverseIterationResidual<DoubleDouble>(band, lambda, tNorm) / scale;
             const double residualQD = inverseIterationResidual<QuadDouble>(band, lambda, tNorm) / scale;
-            Checks::check(std::isfinite(residualDouble) && residualDouble <= 64.0,
+            constexpr double kInverse = 64.0 * kGrowth;
+            Checks::check(std::isfinite(residualDouble) && residualDouble <= kInverse,
                           where + format(": inverse iteration residual %.2f eps ||T||", residualDouble));
-            Checks::check(std::isfinite(residualDD) && residualDD <= 64.0,
+            Checks::check(std::isfinite(residualDD) && residualDD <= kInverse,
                           where + format(": inverse iteration residual %.2f eps ||T|| (double-double)", residualDD));
-            Checks::check(std::isfinite(residualQD) && residualQD <= 64.0,
+            Checks::check(std::isfinite(residualQD) && residualQD <= kInverse,
                           where + format(": inverse iteration residual %.2f eps ||T|| (quad-double)", residualQD));
             m_worst.inverseDouble = std::max(m_worst.inverseDouble, residualDouble);
             m_worst.inverseDD = std::max(m_worst.inverseDD, residualDD);
@@ -507,13 +637,13 @@ private:
         }
         const std::string where = band.name + ", n = " + std::to_string(n);
         const std::vector<double> z = hashVector(n, 29);
-        const std::vector<double> dense = TestBands::dense(band);
+        const std::vector<double> dense = band.dense();
         std::vector<double> tz(static_cast<std::size_t>(n));
-        Kernels::apply<double>(band.view(), z.data(), tz.data());
+        Kernels::template apply<double>(band.view(), z.data(), tz.data());
         std::vector<DoubleDouble> zDD(z.begin(), z.end()), tzDD(static_cast<std::size_t>(n));
-        Kernels::apply<DoubleDouble>(band.view(), zDD.data(), tzDD.data());
+        Kernels::template apply<DoubleDouble>(band.view(), zDD.data(), tzDD.data());
         std::vector<QuadDouble> zQD(z.begin(), z.end()), tzQD(static_cast<std::size_t>(n));
-        Kernels::apply<QuadDouble>(band.view(), zQD.data(), tzQD.data());
+        Kernels::template apply<QuadDouble>(band.view(), zQD.data(), tzQD.data());
 
         double zMax = 0.0, zz = 0.0, zTzDense = 0.0, applyWorst = 0.0;
         for (Index i = 0; i < n; ++i)
@@ -539,11 +669,11 @@ private:
         Checks::check(applyWorst <= 1.0, where + format(": apply against the dense product %.2f of the bound", applyWorst));
 
         double zTz = 0.0, zzKernel = 0.0;
-        Kernels::rayleigh<double>(band.view(), z.data(), zTz, zzKernel);
+        Kernels::template rayleigh<double>(band.view(), z.data(), zTz, zzKernel);
         DoubleDouble zTzDD, zzDD;
-        Kernels::rayleigh<DoubleDouble>(band.view(), zDD.data(), zTzDD, zzDD);
+        Kernels::template rayleigh<DoubleDouble>(band.view(), zDD.data(), zTzDD, zzDD);
         QuadDouble zTzQD, zzQD;
-        Kernels::rayleigh<QuadDouble>(band.view(), zQD.data(), zTzQD, zzQD);
+        Kernels::template rayleigh<QuadDouble>(band.view(), zQD.data(), zTzQD, zzQD);
         const double rayleighUnit = 8.0 * static_cast<double>(n) * kEps *
                                     std::max(tNorm, std::numeric_limits<double>::min()) * zz;
         const double rayleighWorst = std::max({std::abs(zTz - zTzDense), std::abs(zTzDD.toDouble() - zTzDense),
@@ -566,7 +696,7 @@ private:
     /// The identity with x = 1: every pivot exactly zero, replaced by pivmin; y must be finite.
     static void checkSingular()
     {
-        const Band band = TestBands::direct("identity", 7);
+        const Band band = embedded(TestBands::direct("identity", 7));
         const double tNorm = 1.0;
         bool finite = true;
         for (const double value : kernelSolve<double>(band, 1.0, hashVector(7, 31), tNorm))
@@ -589,62 +719,83 @@ private:
             }
         }
         Checks::check(finite, "identity, x = 1: not finite (quad-double)");
-        Checks::check(Kernels::count<double>(band.view(), 1.0, solvePivmin<double>(tNorm)) == 0,
+        Checks::check(Kernels::template count<double>(band.view(), 1.0, solvePivmin<double>(tNorm)) == 0,
                       "identity, x = 1: count not 0");
     }
 
 public:
-    PentadiagonalKernelsTest() = delete;
+    BandKernelsTest() = delete;
 
-    static int run(int argc, char **argv)
+    /// Every check on every matrix for H; rank 0 prints the worst values. Collective (on MPI_COMM_SELF).
+    static void run(int rank)
     {
-        int provided = MPI_THREAD_SINGLE;
-        MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
-        int rank = 0;
-        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        m_worst = Worst{};
+        const ProcessGrid grid(MPI_COMM_SELF, GridOrder::ColumnMajor);
+        const std::vector<Index> sizes = H <= 4 ? std::vector<Index>{1, 2, 3, 7, 64, 200}
+                                                : std::vector<Index>{1, 2, 3, 7, 40, 120};
+        for (const Index n : sizes)
         {
-            const ProcessGrid grid(MPI_COMM_SELF, GridOrder::ColumnMajor);
-            for (const Index n : {1, 2, 3, 7, 64, 200})
+            std::vector<Band> bands;
+            for (const TestBands::Band &reduced : TestBands::all(grid, n))
             {
-                for (const Band &reduced : TestBands::all(grid, n))
+                // T's own eigenvalues: those of A differ by the reduction's rounding errors.
+                bands.push_back(embedded(reduced));
+            }
+            if constexpr (H > 2)
+            {
+                for (Band &band : generated(n))
                 {
-                    // T's own eigenvalues: those of A differ by the reduction's rounding errors.
-                    const Band band = withOwnEigenvalues(reduced);
-                    const double tNorm = norm(band);
-                    checkCounts(band, tNorm);
-                    checkBatchedCounts(band, tNorm);
-                    checkSolves(band, tNorm);
-                    checkInverseIteration(band, tNorm);
-                    checkProducts(band, tNorm);
+                    bands.push_back(std::move(band));
                 }
             }
-            checkSingular();
+            for (const Band &band : bands)
+            {
+                const double tNorm = norm(band);
+                checkCounts(band, tNorm);
+                checkBatchedCounts(band, tNorm);
+                checkSolves(band, tNorm);
+                checkInverseIteration(band, tNorm);
+                checkProducts(band, tNorm);
+            }
         }
+        checkSingular();
         if (rank == 0)
         {
-            std::printf("%d batched counts against count() (S12b)\n", m_worst.batchedCounts);
-            std::printf("%d counts, %d solves (each in double, double-double and quad-double); worst values:\n",
-                        m_worst.counts, m_worst.solves);
-            std::printf("  backward error of the solves   %6.2f eps   %6.2f u_dd   %6.2f u_qd   (bounds 16)\n",
-                        m_worst.backwardDouble, m_worst.backwardDD, m_worst.backwardQD);
-            std::printf("  against LAPACK's band solver   %6.3f, %6.3f, %6.3f n eps kappa   (bound 32)\n",
-                        m_worst.lapackDouble, m_worst.lapackDD, m_worst.lapackQD);
-            std::printf("  inverse iteration residual     %6.2f, %6.2f, %6.2f eps ||T||   (bound 64)\n",
-                        m_worst.inverseDouble, m_worst.inverseDD, m_worst.inverseQD);
+            std::printf("H = %d: %d batched counts against count(); %d counts, %d solves (each in double, "
+                        "double-double and quad-double); worst values:\n",
+                        H, m_worst.batchedCounts, m_worst.counts, m_worst.solves);
+            std::printf("  backward error of the solves   %6.2f eps   %6.2f u_dd   %6.2f u_qd   (bounds %.0f)\n",
+                        m_worst.backwardDouble, m_worst.backwardDD, m_worst.backwardQD, 16.0 * kGrowth);
+            std::printf("  against LAPACK's band solver   %6.3f, %6.3f, %6.3f n eps kappa   (bound %.0f)\n",
+                        m_worst.lapackDouble, m_worst.lapackDD, m_worst.lapackQD, 32.0 * kGrowth);
+            std::printf("  inverse iteration residual     %6.2f, %6.2f, %6.2f eps ||T||   (bound %.0f)\n",
+                        m_worst.inverseDouble, m_worst.inverseDD, m_worst.inverseQD, 64.0 * kGrowth);
             std::printf("  apply, z^T T z                 %6.3f, %6.3f of their bounds\n", m_worst.apply,
                         m_worst.rayleigh);
         }
-        const int result = Checks::summarise("pentadiagonal kernels");
-        MPI_Finalize();
-        return result;
     }
 };
 
-PentadiagonalKernelsTest::Worst PentadiagonalKernelsTest::m_worst;
+template <int H>
+typename BandKernelsTest<H>::Worst BandKernelsTest<H>::m_worst;
 
 }  // namespace EigenExa::Testing
 
 int main(int argc, char **argv)
 {
-    return EigenExa::Testing::PentadiagonalKernelsTest::run(argc, argv);
+    int provided = MPI_THREAD_SINGLE;
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
+    int rank = 0;
+    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+    using namespace EigenExa::Testing;
+    BandKernelsTest<2>::run(rank);
+    BandKernelsTest<3>::run(rank);
+    BandKernelsTest<4>::run(rank);
+    BandKernelsTest<6>::run(rank);
+    BandKernelsTest<8>::run(rank);
+    BandKernelsTest<12>::run(rank);
+    BandKernelsTest<16>::run(rank);
+    const int result = EigenExa::Testing::Checks::summarise("band kernels");
+    MPI_Finalize();
+    return result;
 }

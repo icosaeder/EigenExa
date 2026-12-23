@@ -93,15 +93,16 @@ add_executable(test_quad_double test_quad_double.cpp)
 target_link_libraries(test_quad_double PRIVATE eigenexa_test_support)
 add_test(NAME quad_double COMMAND test_quad_double)
 
-# --- The kernels of route P on the pentadiagonal T (src/PentadiagonalKernels.hpp;
-# optimisation.md, 6.4, S2): against LAPACK (DSYEVD, DGBTRF, DGBTRS), in double
-# and double-double. One process (the reduction of the test matrices needs MPI).
-add_executable(test_pentadiagonal_kernels test_pentadiagonal_kernels.cpp)
-target_link_libraries(test_pentadiagonal_kernels PRIVATE eigenexa_test_support)
-add_test(NAME pentadiagonal_kernels
+# --- BI2's kernels on a band of half-bandwidth H = 2, 3, 4, 6, 8, 12, 16
+# (src/BandKernels.hpp; optimisation.md, 6.4, S2, and N6b1): against LAPACK
+# (DSYEVD, DGBTRF, DGBTRS), in double, double-double and quad-double. One process
+# (the reduction of the test matrices needs MPI).
+add_executable(test_band_kernels test_band_kernels.cpp)
+target_link_libraries(test_band_kernels PRIVATE eigenexa_test_support)
+add_test(NAME band_kernels
          COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
-                 $<TARGET_FILE:test_pentadiagonal_kernels> ${MPIEXEC_POSTFLAGS})
-set_tests_properties(pentadiagonal_kernels PROPERTIES PROCESSORS 1 ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 600)
+                 $<TARGET_FILE:test_band_kernels> ${MPIEXEC_POSTFLAGS})
+set_tests_properties(band_kernels PROPERTIES PROCESSORS 1 ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 1200)
 
 # --- Route P's stage (src/BisectAndInvIter.hpp; optimisation.md, 6.4), part
 # by part: so far up to the 212-bit path and its safety net (S3 to S8). Also

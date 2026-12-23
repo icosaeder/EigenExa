@@ -49,7 +49,7 @@
  *     bisection of S3 to S11): the bisection tree (S12a) changes the counts,
  *     not the brackets. The counts per eigenvalue are printed. Since S12b
  *     most counts are made kCountBatch at a time (countBatch, tested
- *     against count in test_pentadiagonal_kernels), the rest one by one:
+ *     against count in test_band_kernels), the rest one by one:
  *     the share is printed, and some must have been batched.
  *
  * Grouping (S4, S5: rule 1 alone), on the brackets of every T above, on

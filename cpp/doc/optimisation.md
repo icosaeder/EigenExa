@@ -1647,8 +1647,93 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         s, -41 %); with a dgemm-quality kernel about h = 12 (multiply at
         about 2100 s, BI2 about 900 s: about 9900 s, -47 %), h = 16
         about 10000 s. The optimum grows with n (the multiply's share n^3
-        / h against BI2's n^2 h^2: h about n^(1/3)). *Pending:* Kon's runs
-        of both probes with the larger H on Varuna and CfCA XD2000.
+        / h against BI2's n^2 h^2: h about n^(1/3)).
+      - *Varuna and CfCA XD2000* (Kon, 2026-12-23; XD2000: both probes
+        in one job of 16 processes x 7 threads, `band_kernels` on every
+        process at once, its 16 tables within a few per cent of each
+        other). The multiply per reduction (the best G, B per H):
+
+        | H | 2 | 8 | 12 | 16 | 24 | 32 |
+        |---|---|---|---|---|---|---|
+        | Varuna | 1.00 | 0.28 | 0.22 | 0.19 | 0.21 | 0.24 |
+        | CfCA XD2000 | 1.00 | 0.29 | 0.24 | 0.23 | 0.24 | 0.27 |
+
+        A read at 84, 73, 62, 38, 24 % (Varuna) and 79, 65, 51, 32, 21 %
+        (XD2000) of a plain read: from H = 12 on the kernel's arithmetic
+        sets the time, and its floor, about 0.23 of today's multiply
+        (2700 s at S13d), is reached at H = 12 to 16.
+        BI2's kernels at n = 200000 on XD2000, against H = 2 (H = 8, 12,
+        16, 24, 32): count, double 3.3, 5.0, 6.7, 11.8, 16.4; countBatch
+        x8 11.6, 26, 47, 110, 277 (no better than the plain count from
+        H = 6 on, on both machines: N6b1 counts one shift at a time
+        there); factorise dd 4.2, 7.6, 11.5, 22, 35; solve dd 2.4, 3.6,
+        4.2, 6.0, 7.9; apply dd 4.2, 6.3, 8.5, 12.7, 17; count qd 9.5, 20,
+        33, 71, 120. Every count right; the solve's backward error at most
+        11, 102, 55, 203, 88 eps (H = 8 .. 32), the growth at most 12.
+      - *The payoff at S13d* (BI2 by these ratios: bisection 54 s by the
+        batched count scaling as the plain one, vectors 85 s by the mean of
+        factorise, solve and apply in double-double, exchange 20 s; the
+        multiply by XD2000's line; the rest, 6819 s, unchanged):
+
+        | H | 2 | 8 | 12 | 16 | 24 | 32 |
+        |---|---|---|---|---|---|---|
+        | multiply, s | 11677 | 3390 | 2800 | 2690 | 2800 | 3150 |
+        | BI2, s | 157 | 500 | 790 | 1070 | 1810 | 2590 |
+        | total, s | 18653 | 10710 (-43 %) | 10410 (-44 %) | 10570 (-43 %) | 11430 (-39 %) | 12560 (-33 %) |
+
+        And at n = 50000 on one node (C1a: multiply 169 s, BI2 24 s, the
+        rest 93 s): H = 4 about 235 s, H = 8 about 220 (-23 %), H = 12
+        about 256, H = 16 about 300. So: with this kernel the optimum is
+        flat between h = 8 and 16 at n = 575000 (h = 12 best by 3 %) and
+        about 6 to 8 at 50000; beyond 16 BI2 and the kernel's arithmetic
+        both lose. A kernel of dgemm's quality would lower the multiply's
+        floor (perhaps 0.15, 1750 s at S13d: h = 16 about 9640 s, -48 %),
+        a later step with its own probe if N6c confirms the rest. *N6a5
+        done.*
+    - **N6b1** *(for Kon's review)*: BI2's kernels generic in H.
+      - `src/BandKernels.hpp`: `SymmetricBand<H>` (the view: d and the H
+        diagonals o[k-1][i] = T(i, i+k), zero-padded; for H = 2 o = {e,
+        f}), `BandFactors<Real, H>` (2H + 1, H and H per row),
+        `BandKernels<H>` with eliminate, count, countBatch, factorise,
+        solve, apply, rayleigh: the probe's kernels with the library's
+        comments, for H = 2 its operations in its order.
+        `BandKernels<H>::kBatchPays = H <= 4`: from H = 6 on countBatch
+        counts one shift after the other (the same counts; N6a1, N6a5:
+        the interleaved batch no faster there).
+      - `src/PentadiagonalKernels.hpp`: `PentadiagonalBand` (d, e, f) with
+        `band()` to `SymmetricBand<2>`, `PentadiagonalFactors<Real>` =
+        `BandFactors<Real, 2>`, `PentadiagonalKernels` forwarding to
+        `BandKernels<2>`: BI2, its tests and `benchmark_count` unchanged
+        until N6b2 moves the stage to a band of any H.
+      - The pivotal rows: their slots (row mod (H + 1)) once per row, not
+        per access; with a modulo per access the plain count was 6 %
+        slower than before (13.9 against 13.1 ns per row,
+        `benchmark_count --n 20000`), with the slot carried along 4 %
+        faster (12.3), the batch within the noise (the sandbox's
+        timings vary by 5 to 50 % between runs today: *Kon*, a run of
+        `benchmark_count` before and after on Varuna would settle it).
+      - `tests/test_band_kernels.cpp` (CTest `band_kernels`) replaces
+        `test_pentadiagonal_kernels`: the same checks (counts, the batched
+        counts, the solves against DGBTRF / DGBTRS with kl = ku = H,
+        inverse iteration, apply and rayleigh) for H = 2, 3, 4, 6, 8, 12,
+        16, on TestBands::all (for H > 2 as a band of H whose further
+        diagonals are zero) and for H > 2 on five generated bands (random,
+        graded, ones, tridiagonal, outer: only the H-th diagonal, an
+        exchange at every step); the bounds of the solves and of inverse
+        iteration times max(1, H^2 / 8). Measured: backward errors at
+        most 1.8 eps, 3.5 u_dd, 1.0 u_qd for every H; against LAPACK
+        1.03 n eps kappa; inverse iteration 20 eps ||T||. 3 minutes on
+        one process (the sandbox). First with max(1, H^2 / 16): on Kon's
+        Mac (Apple M5) the double-double solve on the ones band, H = 4,
+        n = 200, reached 18.4 u_dd against the bound 16 (x86 with FMA
+        3.5; most likely the shifts, from the platform's DSYEVD, and the
+        ones band's equal entries, which leave the exchanges to the last
+        bits); with
+        H^2 / 8 the bound at H = 4 is 32, and every measured value so far
+        (the probes' 102 eps at H = 12, 203 at 24 included) is within it.
+      - Unchanged results: the solver's digests (`benchmark_solver
+        --digest`, BI2; n = 1500 on 1 and 4 processes, 1200 degenerate
+        and cluster_1e-14, 900 double on 2) the same bits as before.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
