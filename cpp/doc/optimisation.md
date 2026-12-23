@@ -1759,7 +1759,31 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         parity (x); "held copy" the copy as a static member of a class
         template (GCC's IPA-SRA case). GCC: every g: as fast as the old
         code (5.30 / 4.27 to 5.62 / 4.36), held copy 5.83 / 4.57.
-        *Pending:* Kon's run of the third round with icpx.
+        *Varuna* (Kon, icpx as before; W = 2 / 4 / 8): original 9.54 /
+        5.97 / 7.74, current 7.06 / 8.73 / 9.26, m:old 9.52 / 5.97 /
+        7.79, m:rows 9.00 / 7.38 / 8.43, copy 8.98 / 8.15 / 8.26, held
+        copy 7.09 / 8.74 / 9.29, g:e,i,c 9.25 / 8.50 / 8.71, g:e,a,c 9.24
+        / 8.34 / 8.38, g:e,i,x 8.85 / 8.52 / 8.59, g:e,a,x 9.37 / 8.24 /
+        8.50, g:s,i,c 8.99 / 7.85 / 8.73. No generic form as fast as the
+        old code at W = 4 and 8 (the best 7.85 and 8.38 against 5.97 and
+        7.74); with icpx the class costs as well (held copy as slow as
+        current, copy 4 to 10 % faster). Third attempt without a fix:
+        stopped here. *Decision* (Kon): accept the slowdown. If N6c shows
+        the speedup for H >= 6, remove the batched count altogether
+        rather than carry special forms for a non-default setting (newer
+        compilers or processors may change the picture anyway). Out of
+        curiosity, one diagnostic round: `-DBATCH_VARIANTS_REPORT` builds
+        only original, current and copy, for the compiler's remarks and
+        assembly. Clang 18 (the sandbox, `-march=native`; W = 4 / 8):
+        original 5.34 / 4.84, current 10.20 / 10.49, copy 10.40 / 10.38,
+        g:e,i,c 5.31 / 4.84, g:s,i,c 5.28 / 4.78, g:e,a,* 9.6 / 9.55: with
+        clang the array of pointers to the pivotal rows is what costs,
+        twice the time. Its remarks: the loops over the shifts in copy
+        not vectorised ("runtime pointer checks needed", "cannot identify
+        array bounds" for the pivotal row taken from the array, then "not
+        beneficial"); in the assembly the original's loops are packed
+        (vfnmadd231pd, vgatherqpd), copy's scalar (175 vmovsd). icpx's
+        pattern differs (there the g:*,i,* forms are slow too).
       - `tests/test_band_kernels.cpp` (CTest `band_kernels`) replaces
         `test_pentadiagonal_kernels`: the same checks (counts, the batched
         counts, the solves against DGBTRF / DGBTRS with kl = ku = H,

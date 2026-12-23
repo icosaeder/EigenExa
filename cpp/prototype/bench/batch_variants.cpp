@@ -29,6 +29,8 @@
 // in its own loop over the shifts (e), or as N6b1 (s); the pivotal rows
 // inline (i) or through an array of pointers (a); the signs as a chain (c)
 // or an int parity (x).
+// With -DBATCH_VARIANTS_REPORT only original, current and copy, for the
+// compiler's optimisation report and assembly of just these three.
 // Every variant's counts are checked against the original's.
 //
 // Build (from this directory; as the library's build, e.g. with -ffp-contract=fast):
@@ -1050,9 +1052,12 @@ int main(int argc, char **argv)
     const Variant variants[] = {
         {"original", {original<2>, original<4>, original<8>}},
         {"current", {current<2>, current<4>, current<8>}},
+#ifndef BATCH_VARIANTS_REPORT
         {"m:old", MORPH(false, Pivots::Named, true)},
         {"m:rows", MORPH(true, Pivots::Named, true)},
+#endif
         {"copy", {libraryCopy<2, 2>, libraryCopy<2, 4>, libraryCopy<2, 8>}},
+#ifndef BATCH_VARIANTS_REPORT
         {"held copy", {heldCopy<2>, heldCopy<4>, heldCopy<8>}},
         // Third round: generic forms, the row entry by entry (e), the pivotal rows inline (i) or by an array of
         // pointers (a), the signs as a chain (c) or an int parity (x).
@@ -1061,6 +1066,7 @@ int main(int argc, char **argv)
         {"g:e,i,x", GENERIC3(Rows::EntriesOuter, Pivots::Inline, false)},
         {"g:e,a,x", GENERIC3(Rows::EntriesOuter, Pivots::Array, false)},
         {"g:s,i,c", GENERIC3(Rows::ShiftsOuter, Pivots::Inline, true)},
+#endif
     };
     constexpr int kWidths[] = {2, 4, 8};
     constexpr std::size_t kVariants = std::size(variants);
