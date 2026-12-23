@@ -1,34 +1,39 @@
 /**
  * @file benchmark_count.cpp
  * @brief The eigenvalue count of route P one shift at a time
- *        (PentadiagonalKernels::count) against W shifts at a time
- *        (countBatch, step S12b; optimisation.md, L4): time per row and
- *        shift, and whether the counts agree.
+ *        (BandKernels' count) against W shifts at a time (countBatch, step
+ *        S12b; optimisation.md, L4), for the band T of half-bandwidth h
+ *        (through BandDispatch, as BI2; N6b2b): time per row and shift, and
+ *        whether the counts agree.
  *
  * Usage (one process, no mpiexec needed):
- *   benchmark_count [--n N] [--shifts S] [--repeat R]
+ *   benchmark_count [--n N] [--h H] [--shifts S] [--repeat R]
  *
  *   --n       rows of T; default 4000 (T and the factors' rows stay in the
  *             cache: the count is bound by its arithmetic)
+ *   --h       half-bandwidth of T, one of SupportedHalfBandwidths; default 2
  *   --shifts  shifts per measurement; default 512 (a multiple of 8)
  *   --repeat  measurements of each kernel, the fastest is reported;
  *             default 5
  *
- * T has the entries of TestMatrix::element (portable), d, e, f in [-1, 1);
- * the shifts are spread over [-3, 3), where T's eigenvalues lie. The kernels
- * take turns measurement by measurement, so that drift affects all of them
- * alike.
+ * T has the entries of TestMatrix::element (portable) in [-1, 1): T(i, i+k)
+ * = element(i + k, i) (for h = 2 the T before N6b2b); the shifts are spread
+ * over [-r, r), r = 3 sqrt((2h + 1) / 5) (3 for h = 2), where most of T's
+ * eigenvalues lie. The kernels take turns measurement by measurement, so
+ * that drift affects all of them alike. From h = 6 on countBatch counts one
+ * shift after the other (BandKernels<H>::kBatchPays).
  *
  * Output: one line per kernel, then
- *   RESULT n=4000 shifts=512 plain_ns=13.0 batch2_ns=... batch4_ns=... batch8_ns=... differ=0
+ *   RESULT n=4000 h=2 shifts=512 plain_ns=13.0 batch2_ns=... batch4_ns=... batch8_ns=... differ=0
  * (ns per row and shift). Exits with 1 if a batched count differs from the
  * plain one.
  */
-#include "PentadiagonalKernels.hpp"
+#include "BandKernels.hpp"
 #include "TestMatrix.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -50,8 +55,10 @@ private:
     static constexpr Index kDefaultShifts = 512;
     static constexpr int kDefaultRepeat = 5;
     static constexpr std::uint64_t kSeed = 5;
-    /// The shifts lie in [-kShiftRange, kShiftRange).
+    /// The shifts lie in [-r, r), r = kShiftRange sqrt((2h + 1) / kShiftWidth): T's spectral radius grows so.
     static constexpr double kShiftRange = 3.0;
+    static constexpr double kShiftWidth = 5.0;
+    static constexpr int kDefaultHalfBandwidth = 2;
     static constexpr double kPivmin = 1e-300;
 
     /// The kernels: 1 is count(), the others countBatch<double, W>.
@@ -59,16 +66,16 @@ private:
 
     /// below[s] for all shifts, W at a time (shifts.size() a multiple of W).
     template <int W>
-    static void countAll(const PentadiagonalBand &band, const std::vector<double> &shifts, std::vector<Index> &below)
+    static void countAll(const Band &band, const std::vector<double> &shifts, std::vector<Index> &below)
     {
         for (std::size_t s = 0; s < shifts.size(); s += W)
         {
-            PentadiagonalKernels::countBatch<double, W>(band, &shifts[s], kPivmin, &below[s]);
+            BandDispatch::countBatch<double, W>(band, &shifts[s], kPivmin, &below[s]);
         }
     }
 
     /// The time in ns per row and shift of one measurement of the kernel of width @p width.
-    static double measure(int width, const PentadiagonalBand &band, const std::vector<double> &shifts,
+    static double measure(int width, const Band &band, const std::vector<double> &shifts,
                           std::vector<Index> &below)
     {
         const auto start = std::chrono::steady_clock::now();
@@ -77,7 +84,7 @@ private:
         case 1:
             for (std::size_t s = 0; s < shifts.size(); ++s)
             {
-                below[s] = PentadiagonalKernels::count<double>(band, shifts[s], kPivmin);
+                below[s] = BandDispatch::count<double>(band, shifts[s], kPivmin);
             }
             break;
         case 2:
@@ -97,7 +104,8 @@ private:
 
     [[noreturn]] static void usage(const std::string &message)
     {
-        std::fprintf(stderr, "benchmark_count: %s\nusage: benchmark_count [--n N] [--shifts S] [--repeat R]\n",
+        std::fprintf(stderr,
+                     "benchmark_count: %s\nusage: benchmark_count [--n N] [--h H] [--shifts S] [--repeat R]\n",
                      message.c_str());
         std::exit(2);
     }
@@ -108,6 +116,7 @@ public:
     static int run(int argc, char **argv)
     {
         Index n = kDefaultRows;
+        int h = kDefaultHalfBandwidth;
         Index shiftCount = kDefaultShifts;
         int repeat = kDefaultRepeat;
         for (int k = 1; k < argc; ++k)
@@ -121,6 +130,10 @@ public:
             if (option == "--n")
             {
                 n = value;
+            }
+            else if (option == "--h")
+            {
+                h = static_cast<int>(value);
             }
             else if (option == "--shifts")
             {
@@ -140,27 +153,36 @@ public:
         {
             usage("--n must be at least 1, --shifts a positive multiple of 8, --repeat at least 1");
         }
+        if (!BandDispatch::isSupported(h))
+        {
+            usage("--h must be a supported half-bandwidth (2, 3, 4, 6, 8, 12, 16, 24, 32)");
+        }
 
-        // T, zero-padded (PentadiagonalBand), and the shifts.
+        // T, zero-padded (Band), and the shifts.
         const auto size = static_cast<std::size_t>(n);
-        std::vector<double> d(size), e(size, 0.0), f(size, 0.0);
+        std::vector<double> d(size);
+        std::vector<std::vector<double>> o(static_cast<std::size_t>(h), std::vector<double>(size, 0.0));
         for (Index i = 0; i < n; ++i)
         {
             d[static_cast<std::size_t>(i)] = TestMatrix::element(kSeed, i, i);
-            if (i + 1 < n)
+            for (int k = 1; k <= h && i + k < n; ++k)
             {
-                e[static_cast<std::size_t>(i)] = TestMatrix::element(kSeed, i + 1, i);
-            }
-            if (i + 2 < n)
-            {
-                f[static_cast<std::size_t>(i)] = TestMatrix::element(kSeed, i + 2, i);
+                o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)] = TestMatrix::element(kSeed, i + k, i);
             }
         }
-        const PentadiagonalBand band{.n = n, .d = d.data(), .e = e.data(), .f = f.data()};
+        Band band;
+        band.n = n;
+        band.h = h;
+        band.d = d.data();
+        for (int k = 0; k < h; ++k)
+        {
+            band.o[static_cast<std::size_t>(k)] = o[static_cast<std::size_t>(k)].data();
+        }
+        const double range = kShiftRange * std::sqrt((2.0 * h + 1.0) / kShiftWidth);
         std::vector<double> shifts(static_cast<std::size_t>(shiftCount));
         for (Index s = 0; s < shiftCount; ++s)
         {
-            shifts[static_cast<std::size_t>(s)] = kShiftRange * TestMatrix::element(kSeed + 1, s, n + s);
+            shifts[static_cast<std::size_t>(s)] = range * TestMatrix::element(kSeed + 1, s, n + s);
         }
 
         // The kernels take turns; the fastest measurement of each, and its counts against the plain ones.
@@ -182,8 +204,8 @@ public:
             }
         }
 
-        std::printf("n = %lld, %lld shifts, fastest of %d measurements (ns per row and shift):\n",
-                    static_cast<long long>(n), static_cast<long long>(shiftCount), repeat);
+        std::printf("n = %lld, h = %d, %lld shifts, fastest of %d measurements (ns per row and shift):\n",
+                    static_cast<long long>(n), h, static_cast<long long>(shiftCount), repeat);
         std::printf("  count            %7.2f\n", fastest[0]);
         for (std::size_t kernel = 1; kernel < kKernels; ++kernel)
         {
@@ -191,10 +213,10 @@ public:
                         fastest[0] / fastest[kernel]);
         }
         std::printf("  batched counts that differ from count's: %lld\n", differ);
-        std::printf("RESULT n=%lld shifts=%lld plain_ns=%.3f batch2_ns=%.3f batch4_ns=%.3f batch8_ns=%.3f "
+        std::printf("RESULT n=%lld h=%d shifts=%lld plain_ns=%.3f batch2_ns=%.3f batch4_ns=%.3f batch8_ns=%.3f "
                     "differ=%lld\n",
-                    static_cast<long long>(n), static_cast<long long>(shiftCount), fastest[0], fastest[1], fastest[2],
-                    fastest[3], differ);
+                    static_cast<long long>(n), h, static_cast<long long>(shiftCount), fastest[0], fastest[1],
+                    fastest[2], fastest[3], differ);
         return differ == 0 ? 0 : 1;
     }
 };

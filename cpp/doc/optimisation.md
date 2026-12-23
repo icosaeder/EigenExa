@@ -1876,6 +1876,48 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         against LAPACK 1.03 n eps kappa; inverse iteration 14 eps ||T||:
         no growth with H worth the name, so N6b2c can keep the constants
         unless its own tests say otherwise.
+      - *Reviewed (Kon): OK, all tests pass. Committed.*
+    - **N6b2b** *(for Kon's review)*: the stage on `Band`.
+      - `src/BisectAndInvIter.hpp/.cpp`: `Band` in place of
+        `PentadiagonalBand` everywhere, every kernel call through
+        `BandDispatch`, `BandFactors<Real>`. The split copy of T: `m_h`,
+        `m_d` and `m_offDiagonals` (the h off-diagonals, T(i, i+k) at
+        (k-1) n + i) in place of `m_d`, `m_e`, `m_f`.
+        - The cut (`isCut`, and the couplings `split` zeroes): all
+          h (h + 1) / 2 entries T(j, j+k), k = 1 .. h, j = i-k+1 .. i (j >=
+          0). For h = 2 the same three, e_i, f_i, f_{i-1}.
+        - Gershgorin's discs (`startInterval`): row i's radius sums
+          |T(i, i+k)| for k = 1 .. h, then |T(i-k, i)| for k = 1 .. h: for
+          h = 2 the old order (e_i, f_i, e_{i-1}, f_{i-2}), the same bits.
+        - `solve` fails (`Log::fail`) for an h that `BandDispatch` does not
+          support, before any kernel could abort.
+        - `workspaceBytes(grid, n, halfBandwidth, threads, roundBytes)`:
+          4 + h doubles per position (m_d, the off-diagonals, m_lower,
+          m_upper, m_w; 6 for h = 2 as before), and factors of 3h + 1
+          numbers plus h bytes per row (7 numbers for h = 2 as before; the
+          h bytes of the exchanges were not counted before: 2 bytes per row
+          and thread more at h = 2).
+      - `src/PentaSolver.cpp`: passes `Band` with h = 2 (the reduction's
+        `kHalfBandwidth`) and the estimate with h = 2.
+      - `src/PentadiagonalKernels.hpp` removed (to be removed with `git rm`
+        by Kon); `BandKernels.hpp`'s comment refers to it as the former
+        header.
+      - `tests/support/TestBands.hpp`: `view()` gives `Band` (h = 2); the
+        bands themselves stay d, e, f until N6b2c.
+      - `tests/test_bisect_and_inv_iter.cpp`: the check of the splitting
+        generic in h (the cut and the split copy against the definition:
+        T(j, j+k) is zero in the copy if a cut lies after one of the rows
+        j .. j+k-1), the norm ||T||_F and the measures on `Band`, the
+        counts and products through `BandDispatch`.
+      - `benchmarks/benchmark_count.cpp`: `--h` (default 2; T(i, i+k) =
+        `TestMatrix::element(i + k, i)`, for h = 2 the T before; the shifts
+        over [-r, r), r = 3 sqrt((2h + 1) / 5), 3 for h = 2); RESULT gives
+        h. New CTest `count_benchmark.h8`. README: `--h`.
+      - `prototype/bench/band_kernels.cpp`: check 1 against the library's
+        `BandDispatch` on a `Band` of h = 2 instead of
+        `PentadiagonalKernels`.
+      - Unchanged results: the solver's digests (`benchmark_solver
+        --digest`, BI2, the five cases of N6b1) the same bits as before.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

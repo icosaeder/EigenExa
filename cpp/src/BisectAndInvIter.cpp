@@ -1,7 +1,7 @@
 /**
  * @file BisectAndInvIter.cpp
- * @brief Bisection and inverse iteration (BI2) for the pentadiagonal T: route P
- *        (see BisectAndInvIter.hpp).
+ * @brief Bisection and inverse iteration (BI2) for the symmetric band T: route
+ *        P (see BisectAndInvIter.hpp).
  */
 #include "BisectAndInvIter.hpp"
 
@@ -41,7 +41,8 @@ Index BisectAndInvIter::roundBatch(Index n, std::size_t roundBytes)
     return std::clamp(static_cast<Index>(roundBytes / perVector), Index{1}, kExchangeBatch);
 }
 
-std::size_t BisectAndInvIter::workspaceBytes(const GridPlace &grid, Index n, int threads, std::size_t roundBytes)
+std::size_t BisectAndInvIter::workspaceBytes(const GridPlace &grid, Index n, int halfBandwidth, int threads,
+                                             std::size_t roundBytes)
 {
     constexpr std::size_t kDouble = sizeof(double);
     constexpr std::size_t kDD = sizeof(DoubleDouble);
@@ -52,24 +53,27 @@ std::size_t BisectAndInvIter::workspaceBytes(const GridPlace &grid, Index n, int
     const auto localRows = static_cast<std::size_t>(rowsIn(0, n, grid.myRow, grid.rows));
     const auto rowsPerProcess = static_cast<std::size_t>(Math::ceilDiv(n, Index{grid.rows}));
 
-    // The arrays of every position (on every process): m_d, m_e, m_f, m_lower, m_upper, m_w; m_column, m_runs,
-    // m_blocks; the items of plan() and their rounds (assign(), itemsOf); the isolations (as if every position
-    // took the 212-bit path); order() and arrange(): their permutations and the moves.
-    const std::size_t positions = size * (6 * kDouble + sizeof(Index) + sizeof(Run) + sizeof(Block) + sizeof(Item) +
-                                          sizeof(int) + 2 * sizeof(Index) + sizeof(Isolation) + 6 * sizeof(Index) +
-                                          sizeof(Move) + 1);
+    // The arrays of every position (on every process): m_d, the h off-diagonals, m_lower, m_upper, m_w; m_column,
+    // m_runs, m_blocks; the items of plan() and their rounds (assign(), itemsOf); the isolations (as if every
+    // position took the 212-bit path); order() and arrange(): their permutations and the moves.
+    const auto h = static_cast<std::size_t>(halfBandwidth);
+    const std::size_t positions = size * ((4 + h) * kDouble + sizeof(Index) + sizeof(Run) + sizeof(Block) +
+                                          sizeof(Item) + sizeof(int) + 2 * sizeof(Index) + sizeof(Isolation) +
+                                          6 * sizeof(Index) + sizeof(Move) + 1);
     // Per thread, the dearest path's vectors and factors: a separated eigenvalue (double-double factors, x and y),
     // the 212-bit path (quad-double factors, x and y, the double-double residual), a sub-group of the net
     // (quad-double factors, kNetBlock quad-double vectors and y), and a group of the block path (its factors in
     // double-double, x and y in double-double, r, H and its eigenvectors, kInPlaceRows rows of V; V itself is the
-    // group's part of the round's buffer, Q43; LAPACK's work is small).
+    // group's part of the round's buffer, Q43; LAPACK's work is small). Factors: 3h + 1 numbers and h bytes per
+    // row (BandFactors).
     const auto blockColumns = static_cast<std::size_t>(std::clamp<double>(
         std::floor(kBlockBudget / static_cast<double>(kDouble * std::max<std::size_t>(size, 1))), 1.0,
         static_cast<double>(std::min(kBlockPathCap, std::max<Index>(n, 1)))));
-    const std::size_t separatedBytes = size * (7 * kDD + 2 * kDD);
-    const std::size_t bits212Bytes = size * (7 * kQD + 2 * kQD + kDD);
-    const std::size_t netBytes = size * (7 * kQD + static_cast<std::size_t>(kNetBlock) * kQD + kQD);
-    const std::size_t blockBytes = size * (7 * kDD + 2 * kDD + kDouble) +
+    const std::size_t factors = 3 * h + 1;
+    const std::size_t separatedBytes = size * (factors * kDD + h + 2 * kDD);
+    const std::size_t bits212Bytes = size * (factors * kQD + h + 2 * kQD + kDD);
+    const std::size_t netBytes = size * (factors * kQD + h + static_cast<std::size_t>(kNetBlock) * kQD + kQD);
+    const std::size_t blockBytes = size * (factors * kDD + h + 2 * kDD + kDouble) +
                                    blockColumns * blockColumns * kDouble * 2 +
                                    static_cast<std::size_t>(kInPlaceRows) * blockColumns * kDouble;
     const std::size_t perThread = std::max({separatedBytes, bits212Bytes, netBytes, blockBytes});
@@ -88,9 +92,10 @@ std::size_t BisectAndInvIter::workspaceBytes(const GridPlace &grid, Index n, int
     return positions + threadCount * perThread + buffers + moveBytes;
 }
 
-BisectAndInvIter::Interval BisectAndInvIter::startInterval(const PentadiagonalBand &band)
+BisectAndInvIter::Interval BisectAndInvIter::startInterval(const Band &band)
 {
     const Index n = band.n;
+    const int h = band.h;
     Interval interval;
     if (n == 0)
     {
@@ -100,16 +105,16 @@ BisectAndInvIter::Interval BisectAndInvIter::startInterval(const PentadiagonalBa
     double high = -low;
     for (Index i = 0; i < n; ++i)
     {
-        // The off-diagonal entries of row i: e[i - 1], f[i - 2] and e[i], f[i]
-        // (zero beyond the matrix: the band is zero-padded).
-        double radius = std::abs(band.e[i]) + std::abs(band.f[i]);
-        if (i >= 1)
+        // The off-diagonal entries of row i: T(i, i+k) = o[k-1][i] (zero beyond the matrix: the band is
+        // zero-padded), then T(i-k, i) = o[k-1][i-k], k = 1 .. h (for h = 2: e[i], f[i], e[i-1], f[i-2]).
+        double radius = 0.0;
+        for (int k = 1; k <= h; ++k)
         {
-            radius += std::abs(band.e[i - 1]);
+            radius += std::abs(band.o[static_cast<std::size_t>(k - 1)][i]);
         }
-        if (i >= 2)
+        for (int k = 1; k <= h && k <= i; ++k)
         {
-            radius += std::abs(band.f[i - 2]);
+            radius += std::abs(band.o[static_cast<std::size_t>(k - 1)][i - k]);
         }
         low = std::min(low, band.d[i] - radius);
         high = std::max(high, band.d[i] + radius);
@@ -121,19 +126,38 @@ BisectAndInvIter::Interval BisectAndInvIter::startInterval(const PentadiagonalBa
     return interval;
 }
 
-bool BisectAndInvIter::isCut(const PentadiagonalBand &band, Index i, double tau)
+bool BisectAndInvIter::isCut(const Band &band, Index i, double tau)
 {
-    return std::abs(band.e[i]) <= tau && std::abs(band.f[i]) <= tau && (i == 0 || std::abs(band.f[i - 1]) <= tau);
+    // T(j, j+k) = o[k-1][j] for k = 1 .. h and j = i-k+1 .. i, j >= 0: the entries above the diagonal that couple
+    // the rows up to i with those from i+1 on.
+    for (int k = 1; k <= band.h; ++k)
+    {
+        const double *o = band.o[static_cast<std::size_t>(k - 1)];
+        for (Index j = std::max<Index>(i - k + 1, 0); j <= i; ++j)
+        {
+            if (!(std::abs(o[j]) <= tau))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
-void BisectAndInvIter::split(const PentadiagonalBand &band)
+void BisectAndInvIter::split(const Band &band)
 {
     const Index n = band.n;
+    const auto size = static_cast<std::size_t>(n);
+    m_h = band.h;
     m_norm = startInterval(band).norm;
     const double tau = kEps * m_norm;
     m_d.assign(band.d, band.d + n);
-    m_e.assign(band.e, band.e + n);
-    m_f.assign(band.f, band.f + n);
+    m_offDiagonals.resize(static_cast<std::size_t>(m_h) * size);
+    for (int k = 0; k < m_h; ++k)
+    {
+        const double *o = band.o[static_cast<std::size_t>(k)];
+        std::copy(o, o + n, m_offDiagonals.data() + static_cast<std::size_t>(k) * size);
+    }
     m_blocks.clear();
     Index first = 0;
     for (Index i = 0; i < n; ++i)
@@ -144,12 +168,13 @@ void BisectAndInvIter::split(const PentadiagonalBand &band)
         }
         if (i + 1 < n)
         {
-            // The couplings across the cut; afterwards the block ending at row i is zero-padded.
-            m_e[static_cast<std::size_t>(i)] = 0.0;
-            m_f[static_cast<std::size_t>(i)] = 0.0;
-            if (i >= 1)
+            // The couplings across the cut (those of isCut); afterwards the block ending at row i is zero-padded.
+            for (int k = 1; k <= m_h; ++k)
             {
-                m_f[static_cast<std::size_t>(i - 1)] = 0.0;
+                for (Index j = std::max<Index>(i - k + 1, 0); j <= i; ++j)
+                {
+                    m_offDiagonals[static_cast<std::size_t>(k - 1) * size + static_cast<std::size_t>(j)] = 0.0;
+                }
             }
         }
         Block block;
@@ -164,10 +189,19 @@ void BisectAndInvIter::split(const PentadiagonalBand &band)
     }
 }
 
-PentadiagonalBand BisectAndInvIter::blockBand(const Block &block) const
+Band BisectAndInvIter::blockBand(const Block &block) const
 {
     const auto first = static_cast<std::size_t>(block.first);
-    return {block.size(), &m_d[first], &m_e[first], &m_f[first]};
+    const std::size_t size = m_d.size();
+    Band band;
+    band.n = block.size();
+    band.h = m_h;
+    band.d = &m_d[first];
+    for (int k = 0; k < m_h; ++k)
+    {
+        band.o[static_cast<std::size_t>(k)] = &m_offDiagonals[static_cast<std::size_t>(k) * size + first];
+    }
+    return band;
 }
 
 Index BisectAndInvIter::blockOf(Index position) const
@@ -232,7 +266,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
     // Level by level: the count at the midpoint of every interval that is not final (-1 for a final one), then
     // the split, in the order of the intervals. The midpoints are counted kCountBatch at a time where so many
     // consecutive intervals that are not final lie in the same block (the intervals of a block are consecutive),
-    // the rest one by one; both give the same counts (PentadiagonalKernels::countBatch). The threads take the
+    // the rest one by one; both give the same counts (BandKernels::countBatch). The threads take the
     // batches.
     BisectionCounts counts;
     std::vector<Index> below;
@@ -274,7 +308,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
         {
             const Batch &batch = batches[b];
             const Block &block = blockOfBranch(level[open[batch.first]]);
-            const PentadiagonalBand band = blockBand(block);
+            const Band band = blockBand(block);
             const double pivmin = countPivmin(kEps, block.start.norm);
             if (batch.size == kCountBatch)
             {
@@ -284,7 +318,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
                 {
                     middles[j] = middleOf(level[open[batch.first + j]]);
                 }
-                PentadiagonalKernels::countBatch<double, kCountBatch>(band, middles.data(), pivmin, counted.data());
+                BandDispatch::countBatch<double, kCountBatch>(band, middles.data(), pivmin, counted.data());
                 for (std::size_t j = 0; j < counted.size(); ++j)
                 {
                     below[open[batch.first + j]] = counted[j];
@@ -293,7 +327,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
             else
             {
                 const std::size_t k = open[batch.first];
-                below[k] = PentadiagonalKernels::count<double>(band, middleOf(level[k]), pivmin);
+                below[k] = BandDispatch::count<double>(band, middleOf(level[k]), pivmin);
             }
         }
         counts.counts += static_cast<Index>(open.size());
@@ -335,7 +369,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
     return counts;
 }
 
-void BisectAndInvIter::bisect(const PentadiagonalBand &band)
+void BisectAndInvIter::bisect(const Band &band)
 {
     const Index n = band.n;
     const MPI_Comm comm = m_grid.comm();
@@ -350,10 +384,10 @@ void BisectAndInvIter::bisect(const PentadiagonalBand &band)
     }
     for (const Block &block : m_blocks)
     {
-        const PentadiagonalBand view = blockBand(block);
+        const Band view = blockBand(block);
         const double pivmin = countPivmin(kEps, block.start.norm);
-        const Index belowLow = PentadiagonalKernels::count<double>(view, block.start.low, pivmin);
-        const Index belowHigh = PentadiagonalKernels::count<double>(view, block.start.high, pivmin);
+        const Index belowLow = BandDispatch::count<double>(view, block.start.low, pivmin);
+        const Index belowHigh = BandDispatch::count<double>(view, block.start.high, pivmin);
         if (belowLow != 0 || belowHigh != block.size())
         {
             Log::fail("BisectAndInvIter: the counts at the ends of Gershgorin's interval of rows " +
@@ -437,7 +471,7 @@ double BisectAndInvIter::startValue(Index position, Index row)
 BisectAndInvIter::VectorStatistics BisectAndInvIter::separatedVector(Index p, double *z, double &w) const
 {
     const Block &block = m_blocks[static_cast<std::size_t>(blockOf(p))];
-    const PentadiagonalBand band = blockBand(block);
+    const Band band = blockBand(block);
     const Index n = block.size();
     const double norm = block.start.norm;
     const double low = m_lower[static_cast<std::size_t>(p)];
@@ -458,15 +492,15 @@ BisectAndInvIter::VectorStatistics BisectAndInvIter::separatedVector(Index p, do
     // 1. Two steps of inverse iteration in double precision at the midpoint.
     const double pivmin = solvePivmin(kEps, norm);
     {
-        PentadiagonalFactors<double> factors;
-        PentadiagonalKernels::factorise<double>(band, middle, pivmin, factors);
+        BandFactors<double> factors;
+        BandDispatch::factorise<double>(band, middle, pivmin, factors);
         for (Index r = 0; r < n; ++r)
         {
             z[r] = startValue(p, block.first + r);
         }
         for (int step = 0; step < kDoubleSteps; ++step)
         {
-            PentadiagonalKernels::solve<double>(factors, z);
+            BandDispatch::solve<double>(factors, z);
             double squares = 0.0;
             for (Index r = 0; r < n; ++r)
             {
@@ -488,12 +522,12 @@ BisectAndInvIter::VectorStatistics BisectAndInvIter::separatedVector(Index p, do
     const double target = kRayleighResidual * norm;
     std::vector<DoubleDouble> x(z, z + n);
     std::vector<DoubleDouble> y(static_cast<std::size_t>(n));
-    PentadiagonalFactors<DoubleDouble> factors;
+    BandFactors<DoubleDouble> factors;
     DoubleDouble mu(middle);
     DoubleDouble rho;
     for (int step = 0;; ++step)
     {
-        PentadiagonalKernels::apply<DoubleDouble>(band, x.data(), y.data());
+        BandDispatch::apply<DoubleDouble>(band, x.data(), y.data());
         DoubleDouble xy(0.0), xx(0.0);
         for (Index r = 0; r < n; ++r)
         {
@@ -522,8 +556,8 @@ BisectAndInvIter::VectorStatistics BisectAndInvIter::separatedVector(Index p, do
         {
             mu = rho;
         }
-        PentadiagonalKernels::factorise<DoubleDouble>(band, mu, pivminDD, factors);
-        PentadiagonalKernels::solve<DoubleDouble>(factors, x.data());
+        BandDispatch::factorise<DoubleDouble>(band, mu, pivminDD, factors);
+        BandDispatch::solve<DoubleDouble>(factors, x.data());
         DoubleDouble length(0.0);
         for (const DoubleDouble &value : x)
         {
@@ -618,7 +652,7 @@ bool BisectAndInvIter::takesBlockPath(const Run &run) const
 void BisectAndInvIter::blockVectors(const Run &run, double *z, Index ldz, GroupStatistics &statistics)
 {
     const Block &block = m_blocks[static_cast<std::size_t>(blockOf(run.first))];
-    const PentadiagonalBand band = blockBand(block);
+    const Band band = blockBand(block);
     const Index n = block.size();
     const Index c = run.size();
     const double norm = block.start.norm;
@@ -634,9 +668,9 @@ void BisectAndInvIter::blockVectors(const Run &run, double *z, Index ldz, GroupS
 
     // One shift below the group, one factorisation in double-double.
     const DoubleDouble mu = DoubleDouble(low) - DoubleDouble(shiftDistance(high - low, norm, kEps));
-    PentadiagonalFactors<DoubleDouble> factors;
+    BandFactors<DoubleDouble> factors;
     const DoubleDouble pivmin(solvePivmin(kEpsDD, norm));
-    PentadiagonalKernels::factorise<DoubleDouble>(band, mu, pivmin, factors);
+    BandDispatch::factorise<DoubleDouble>(band, mu, pivmin, factors);
 
     // V: n x c, column j from the start vector of position run.first + j (L10). V lives in z, the group's part of
     // the round's buffer, so that the block path needs no copy of its vectors (Q43).
@@ -666,7 +700,7 @@ void BisectAndInvIter::blockVectors(const Run &run, double *z, Index ldz, GroupS
             {
                 x[static_cast<std::size_t>(r)] = DoubleDouble(column[r]);
             }
-            PentadiagonalKernels::solve<DoubleDouble>(factors, x.data());
+            BandDispatch::solve<DoubleDouble>(factors, x.data());
             DoubleDouble squares(0.0);
             for (const DoubleDouble &value : x)
             {
@@ -696,7 +730,7 @@ void BisectAndInvIter::blockVectors(const Run &run, double *z, Index ldz, GroupS
         {
             x[static_cast<std::size_t>(k)] = DoubleDouble(column[k]);
         }
-        PentadiagonalKernels::apply<DoubleDouble>(band, x.data(), y.data());
+        BandDispatch::apply<DoubleDouble>(band, x.data(), y.data());
         for (Index k = 0; k < n; ++k)
         {
             r[static_cast<std::size_t>(k)] =
@@ -791,7 +825,7 @@ BisectAndInvIter::Isolation BisectAndInvIter::isolate(Index p, CountMemo &memo, 
 {
     const Index blockIndex = blockOf(p);
     const Block &block = m_blocks[static_cast<std::size_t>(blockIndex)];
-    const PentadiagonalBand band = blockBand(block);
+    const Band band = blockBand(block);
     const Index i = p - block.first;
     const double norm = block.start.norm;
     const DoubleDouble pivminDD(countPivmin(kEpsDD, norm));
@@ -823,12 +857,12 @@ BisectAndInvIter::Isolation BisectAndInvIter::isolate(Index p, CountMemo &memo, 
         if (quad)
         {
             ++statistics.countsQD;
-            below = PentadiagonalKernels::count<QuadDouble>(band, x, pivminQD);
+            below = BandDispatch::count<QuadDouble>(band, x, pivminQD);
         }
         else
         {
             ++statistics.countsDD;
-            below = PentadiagonalKernels::count<DoubleDouble>(band, rounded, pivminDD);
+            below = BandDispatch::count<DoubleDouble>(band, rounded, pivminDD);
         }
         memo.emplace(point, below);
         return below;
@@ -910,7 +944,7 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
                                    GroupStatistics &statistics) const
 {
     const Block &block = m_blocks[static_cast<std::size_t>(blockOf(p))];
-    const PentadiagonalBand band = blockBand(block);
+    const Band band = blockBand(block);
     const Index n = block.size();
     const Index i = p - block.first;
     const double norm = block.start.norm;
@@ -926,7 +960,7 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
     // T x, rho = x^T T x / x^T x and ||T x - rho x|| / ||x||; the residual's components into r (if not null).
     QuadDouble rho;
     const auto residual = [&](std::vector<DoubleDouble> *r) {
-        PentadiagonalKernels::apply<QuadDouble>(band, x.data(), y.data());
+        BandDispatch::apply<QuadDouble>(band, x.data(), y.data());
         ++statistics.products;
         QuadDouble xy(0.0), xx(0.0);
         for (Index k = 0; k < n; ++k)
@@ -974,7 +1008,7 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
         {
             const DoubleDouble middle = (lo + (hi - lo) * 0.5).toDoubleDouble();
             ++statistics.countsDD;
-            if (PentadiagonalKernels::count<DoubleDouble>(band, middle, pivminCount) > i)
+            if (BandDispatch::count<DoubleDouble>(band, middle, pivminCount) > i)
             {
                 hi = QuadDouble(middle);
             }
@@ -984,8 +1018,8 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
             }
         }
         const DoubleDouble sigma = (lo + (hi - lo) * 0.5).toDoubleDouble();
-        PentadiagonalFactors<DoubleDouble> factors;
-        PentadiagonalKernels::factorise<DoubleDouble>(band, sigma, DoubleDouble(solvePivmin(kEpsDD, norm)), factors);
+        BandFactors<DoubleDouble> factors;
+        BandDispatch::factorise<DoubleDouble>(band, sigma, DoubleDouble(solvePivmin(kEpsDD, norm)), factors);
         ++statistics.factorisationsDD;
         std::vector<DoubleDouble> r(static_cast<std::size_t>(n));
         while (true)
@@ -999,7 +1033,7 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
             {
                 break;
             }
-            PentadiagonalKernels::solve<DoubleDouble>(factors, r.data());
+            BandDispatch::solve<DoubleDouble>(factors, r.data());
             ++statistics.solvesDD;
             for (Index k = 0; k < n; ++k)
             {
@@ -1030,12 +1064,12 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
                 const DoubleDouble rounded = middle.toDoubleDouble();
                 middle = QuadDouble(rounded);
                 ++statistics.countsDD;
-                c = PentadiagonalKernels::count<DoubleDouble>(band, rounded, pivminDD);
+                c = BandDispatch::count<DoubleDouble>(band, rounded, pivminDD);
             }
             else
             {
                 ++statistics.countsQD;
-                c = PentadiagonalKernels::count<QuadDouble>(band, middle, pivminQD);
+                c = BandDispatch::count<QuadDouble>(band, middle, pivminQD);
             }
             if (c > i)
             {
@@ -1050,15 +1084,15 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
         const QuadDouble slack(std::min((hi - lo).toDouble(), kShiftSlack * distance));
         const QuadDouble lowest = lo - slack, highest = hi + slack;
         QuadDouble mu = lo + (hi - lo) * 0.5;
-        PentadiagonalFactors<QuadDouble> factors;
+        BandFactors<QuadDouble> factors;
         while (true)
         {
             if (steps == kMaxSteps212)
             {
                 break;
             }
-            PentadiagonalKernels::factorise<QuadDouble>(band, mu, pivmin, factors);
-            PentadiagonalKernels::solve<QuadDouble>(factors, x.data());
+            BandDispatch::factorise<QuadDouble>(band, mu, pivmin, factors);
+            BandDispatch::solve<QuadDouble>(factors, x.data());
             ++statistics.factorisationsQD;
             rescale();
             if (residual(nullptr) <= target)
@@ -1237,14 +1271,14 @@ void BisectAndInvIter::netVectors(const NetGroup &net, const QuadDouble &lo, con
                                   Index ldz, GroupStatistics &statistics)
 {
     const Block &block = m_blocks[static_cast<std::size_t>(blockOf(net.first))];
-    const PentadiagonalBand band = blockBand(block);
+    const Band band = blockBand(block);
     const Index n = block.size();
     const double norm = block.start.norm;
     // The shift below the sub-group, as netGroups measured its margin.
     const QuadDouble delta(shiftDistance((hi - lo).toDouble(), norm, kEpsQD));
     const QuadDouble pivmin(solvePivmin(kEpsQD, norm));
-    PentadiagonalFactors<QuadDouble> factors;
-    PentadiagonalKernels::factorise<QuadDouble>(band, lo - delta, pivmin, factors);
+    BandFactors<QuadDouble> factors;
+    BandDispatch::factorise<QuadDouble>(band, lo - delta, pivmin, factors);
     ++statistics.factorisationsQD;
     // rho^steps <= kNetDamping, at least kMinSteps.
     int steps = kMinSteps;
@@ -1272,7 +1306,7 @@ void BisectAndInvIter::netVectors(const NetGroup &net, const QuadDouble &lo, con
             for (Index j = 0; j < count; ++j)
             {
                 std::vector<QuadDouble> &v = vectors[static_cast<std::size_t>(j)];
-                PentadiagonalKernels::solve<QuadDouble>(factors, v.data());
+                BandDispatch::solve<QuadDouble>(factors, v.data());
                 for (int pass = 0; pass < 2; ++pass)
                 {
                     // Against the earlier blocks, as stored in z.
@@ -1320,7 +1354,7 @@ void BisectAndInvIter::netVectors(const NetGroup &net, const QuadDouble &lo, con
         for (Index j = 0; j < count; ++j)
         {
             const std::vector<QuadDouble> &v = vectors[static_cast<std::size_t>(j)];
-            PentadiagonalKernels::apply<QuadDouble>(band, v.data(), y.data());
+            BandDispatch::apply<QuadDouble>(band, v.data(), y.data());
             ++statistics.products;
             QuadDouble vy(0.0);
             for (Index r = 0; r < n; ++r)
@@ -2082,12 +2116,17 @@ std::string BisectAndInvIter::Statistics::describe() const
     return line;
 }
 
-void BisectAndInvIter::solve(const PentadiagonalBand &band, double *w, double *z, Index ldz)
+void BisectAndInvIter::solve(const Band &band, double *w, double *z, Index ldz)
 {
     if (band.n != m_n)
     {
         Log::fail("BisectAndInvIter::solve: T has " + std::to_string(band.n) + " rows, the stage was prepared for " +
                       std::to_string(m_n),
+                  m_grid.comm(), 1);
+    }
+    if (!BandDispatch::isSupported(band.h))
+    {
+        Log::fail("BisectAndInvIter::solve: the half-bandwidth " + std::to_string(band.h) + " is not supported",
                   m_grid.comm(), 1);
     }
     // The parts' times (m_timings): each lap is the time since the previous one.

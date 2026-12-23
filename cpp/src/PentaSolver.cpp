@@ -93,7 +93,8 @@ PentaSolver::MemoryEstimate PentaSolver::memoryEstimateAt(Index n, const GridPla
     if (options.pentaEigensolver == PentaEigensolver::BisectAndInvIter)
     {
         estimate.pentaEigenproblem =
-            BisectAndInvIter::workspaceBytes(place, n, threads, options.bisectAndInvIterRoundBytes);
+            BisectAndInvIter::workspaceBytes(place, n, static_cast<int>(kHalfBandwidth), threads,
+                                             options.bisectAndInvIterRoundBytes);
         estimate.inputDependent = true;
     }
     else
@@ -255,7 +256,7 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
     // Subdiagonals as the divide-and-conquer expects them (e2 in eigen_sx):
     // first part e[1 .. n-1], second part e[lde+2 .. lde+n-1], zero-padded.
     // The index arithmetic reproduces the reference exactly, also for n <= 2.
-    // BI2 takes the same (PentadiagonalBand: n entries
+    // BI2 takes the same (Band with h = 2: n entries
     // each, zero-padded).
     std::vector<double> shifted(static_cast<std::size_t>(2 * lde));
     for (Index i = 0; i < n - 1; ++i)
@@ -274,8 +275,13 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
     {
         // BI2, bisection and inverse iteration (optimisation.md, route P): eigenvalues w and eigenvectors z of T.
         BisectAndInvIter stage(*m_grid, n, m_options.logTimings, m_options.bisectAndInvIterRoundBytes);
-        stage.solve({.n = n, .d = d.data(), .e = shifted.data(), .f = &shifted[static_cast<std::size_t>(lde)]}, w,
-                    z, ldz);
+        Band band;
+        band.n = n;
+        band.h = static_cast<int>(kHalfBandwidth);
+        band.d = d.data();
+        band.o[0] = shifted.data();
+        band.o[1] = &shifted[static_cast<std::size_t>(lde)];
+        stage.solve(band, w, z, ldz);
         m_timings.bisectAndInvIter = stage.timings();
         if (m_options.logTimings)
         {

@@ -5,12 +5,12 @@
  *        solves with the factors, and T z (library-internal; optimisation.md,
  *        N6, step N6b1).
  *
- * The kernels of PentadiagonalKernels.hpp (route P, L4, steps S2, S12b),
- * written for any half-bandwidth H, a compile-time constant (the rows of the
- * elimination are arrays of 3H + 1 numbers, which the compiler keeps in
- * registers where they fit); for H = 2 they perform PentadiagonalKernels'
- * operations in its order, so they give its bits (prototype/bench/
- * band_kernels.cpp checks it).
+ * The kernels of the former PentadiagonalKernels.hpp (route P, L4, steps
+ * S2, S12b; removed in N6b2b), written for any half-bandwidth H, a
+ * compile-time constant (the rows of the elimination are arrays of 3H + 1
+ * numbers, which the compiler keeps in registers where they fit); for H = 2
+ * they perform its operations in its order, so they give its bits (checked
+ * in N6b1 by prototype/bench/band_kernels.cpp, and by the solver's digests).
  *
  * Every kernel is a template over the number type Real, double,
  * DoubleDouble (L3) or QuadDouble (L14): the same code computes in double

@@ -2,7 +2,8 @@
 // half-bandwidth H instead of the pentadiagonal T (H = 2), as a probe: their
 // cost per row and their accuracy against H. Not part of the library.
 //
-// The kernels are those of src/PentadiagonalKernels.hpp written for any H:
+// The kernels are those of src/PentadiagonalKernels.hpp (now
+// src/BandKernels.hpp, N6b1) written for any H:
 // Gaussian elimination of T - x I with partial pivoting (row r eliminated
 // against the H pivotal rows r-H .. r-1, which hold 2H + 1 entries each
 // after the exchanges), the count of eigenvalues below x from the signs of
@@ -11,7 +12,8 @@
 // the library's operations in the library's order.
 //
 // Checks (any failure: exit code 1):
-//   1. H = 2 against PentadiagonalKernels, bit for bit: count, countBatch,
+//   1. H = 2 against the library's kernels (BandDispatch on a Band of h = 2;
+//      PentadiagonalKernels until N6b2b), bit for bit: count, countBatch,
 //      factorise (every factor), solve, apply, rayleigh, in double,
 //      double-double and quad-double.
 //   2. Every H: countBatch equals count, bit for bit.
@@ -36,7 +38,7 @@
 // Run: ./band_kernels [--quick] [--large N] [--seconds S] [--heights 2,4,8,16]
 // (H = 2, 3, 4, 6, 8, 12, 16, 24, 32 compiled; all by default)
 
-#include "PentadiagonalKernels.hpp"
+#include "BandKernels.hpp"
 
 #include <algorithm>
 #include <array>
@@ -54,10 +56,9 @@
 
 using EigenExa::DoubleDouble;
 using EigenExa::Index;
-using EigenExa::PentadiagonalBand;
-using EigenExa::PentadiagonalFactors;
-using EigenExa::PentadiagonalKernels;
+using EigenExa::BandDispatch;
 using EigenExa::QuadDouble;
+using Library = EigenExa::BandKernels<2>;
 
 extern "C" void dsyev_(const char *jobz, const char *uplo, const int *n, double *a, const int *lda, double *w,
                        double *work, const int *lwork, int *info, std::size_t jobzLength, std::size_t uploLength);
@@ -75,10 +76,16 @@ struct Band
     std::array<std::vector<double>, H> o;
 
     /// The library's view (H = 2 only).
-    PentadiagonalBand pentadiagonal() const
+    EigenExa::Band pentadiagonal() const
     {
         static_assert(H == 2);
-        return {n, d.data(), o[0].data(), o[1].data()};
+        EigenExa::Band band;
+        band.n = n;
+        band.h = 2;
+        band.d = d.data();
+        band.o[0] = o[0].data();
+        band.o[1] = o[1].data();
+        return band;
     }
 
     double operator()(Index i, Index j) const
@@ -188,7 +195,7 @@ struct BandKernels
                     continue;
                 }
                 Real *pivot = pivotal[(r + 1 + k) % kSlots];
-                const bool exchange = PentadiagonalKernels::magnitude(row[k]) > PentadiagonalKernels::magnitude(pivot[0]);
+                const bool exchange = Library::magnitude(row[k]) > Library::magnitude(pivot[0]);
                 for (int c = 0; c < kWidth; ++c)
                 {
                     const Real larger = exchange ? row[k + c] : pivot[c];
@@ -302,7 +309,7 @@ struct BandKernels
                 for (int s = 0; s < W; ++s)
                 {
                     const bool exchange =
-                        PentadiagonalKernels::magnitude(row[k][s]) > PentadiagonalKernels::magnitude(pivot[0][s]);
+                        Library::magnitude(row[k][s]) > Library::magnitude(pivot[0][s]);
                     Real larger[kWidth];
                     Real smaller[kWidth];
                     for (int c = 0; c < kWidth; ++c)
@@ -529,7 +536,7 @@ static bool sameBits(const std::vector<Real> &a, const std::vector<Real> &b)
 template <class Real>
 static void checkPentadiagonal(const Band<2> &band, const std::vector<double> &shifts, const char *type)
 {
-    const PentadiagonalBand view = band.pentadiagonal();
+    const EigenExa::Band view = band.pentadiagonal();
     const Index n = band.n;
     const Real pivmin(1e-300);
     std::mt19937_64 generator(7);
@@ -543,12 +550,12 @@ static void checkPentadiagonal(const Band<2> &band, const std::vector<double> &s
     {
         const Real x(shift);
         const std::string at = std::string(type) + ", x = " + std::to_string(shift);
-        check(BandKernels<2>::count<Real>(band, x, pivmin) == PentadiagonalKernels::count<Real>(view, x, pivmin),
+        check(BandKernels<2>::count<Real>(band, x, pivmin) == BandDispatch::count<Real>(view, x, pivmin),
               "H = 2 count, " + at);
         BandFactors<Real, 2> mine;
-        PentadiagonalFactors<Real> library;
+        EigenExa::BandFactors<Real> library;
         const Index c1 = BandKernels<2>::factorise<Real>(band, x, pivmin, mine);
-        const Index c2 = PentadiagonalKernels::factorise<Real>(view, x, pivmin, library);
+        const Index c2 = BandDispatch::factorise<Real>(view, x, pivmin, library);
         check(c1 == c2 && sameBits(mine.upper, library.upper) && sameBits(mine.multiplier, library.multiplier) &&
                   mine.exchanged == library.exchanged,
               "H = 2 factorise, " + at);
@@ -558,22 +565,22 @@ static void checkPentadiagonal(const Band<2> &band, const std::vector<double> &s
         }
         std::vector<Real> y1 = b, y2 = b;
         BandKernels<2>::solve<Real>(mine, y1.data());
-        PentadiagonalKernels::solve<Real>(library, y2.data());
+        BandDispatch::solve<Real>(library, y2.data());
         check(sameBits(y1, y2), "H = 2 solve, " + at);
     }
     std::vector<Real> y1(static_cast<std::size_t>(n)), y2(static_cast<std::size_t>(n));
     BandKernels<2>::apply<Real>(band, z.data(), y1.data());
-    PentadiagonalKernels::apply<Real>(view, z.data(), y2.data());
+    BandDispatch::apply<Real>(view, z.data(), y2.data());
     check(sameBits(y1, y2), std::string("H = 2 apply, ") + type);
     Real a1, b1, a2, b2;
     BandKernels<2>::rayleigh<Real>(band, z.data(), a1, b1);
-    PentadiagonalKernels::rayleigh<Real>(view, z.data(), a2, b2);
+    BandDispatch::rayleigh<Real>(view, z.data(), a2, b2);
     check(sameBits(a1, a2) && sameBits(b1, b2), std::string("H = 2 rayleigh, ") + type);
 }
 
 static void checkAgainstLibrary()
 {
-    std::printf("Check 1: H = 2 against PentadiagonalKernels, bit for bit\n");
+    std::printf("Check 1: H = 2 against the library's kernels, bit for bit\n");
     for (const bool graded : {false, true})
     {
         const Band<2> band = randomBand<2>(500, graded ? 11 : 10, graded);
@@ -587,12 +594,12 @@ static void checkAgainstLibrary()
         checkPentadiagonal<double>(band, shifts, "double");
         checkPentadiagonal<DoubleDouble>(band, shifts, "double-double");
         checkPentadiagonal<QuadDouble>(band, shifts, "quad-double");
-        const PentadiagonalBand view = band.pentadiagonal();
+        const EigenExa::Band view = band.pentadiagonal();
         for (std::size_t s = 0; s + 8 <= shifts.size(); s += 8)
         {
             Index mine[8], library[8];
             BandKernels<2>::countBatch<double, 8>(band, &shifts[s], 1e-300, mine);
-            PentadiagonalKernels::countBatch<double, 8>(view, &shifts[s], 1e-300, library);
+            BandDispatch::countBatch<double, 8>(view, &shifts[s], 1e-300, library);
             check(std::equal(mine, mine + 8, library), "H = 2 countBatch");
         }
     }

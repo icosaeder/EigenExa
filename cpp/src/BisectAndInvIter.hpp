@@ -1,8 +1,10 @@
 /**
  * @file BisectAndInvIter.hpp
- * @brief Eigenvalues and eigenvectors of the pentadiagonal T by bisection
- *        and inverse iteration, BI2: route P (library-internal;
- *        optimisation.md, 6.4).
+ * @brief Eigenvalues and eigenvectors of the symmetric band T (half-bandwidth
+ *        h, a run-time value; 2 from the pentadiagonal reduction) by
+ *        bisection and inverse iteration, BI2: route P (library-internal;
+ *        optimisation.md, 6.4; any h of BandKernels.hpp's
+ *        SupportedHalfBandwidths since N6b2b).
  *
  * The stage beside DivideAndConquer, chosen by an option of PentaSolver
  * (decision L1). Built step by step (optimisation.md, 6.4.5): so far the
@@ -12,12 +14,13 @@
  * into an element-cyclic Z, its columns in the order of the eigenvalues
  * (S10a, S10b).
  *
- * Splitting (S5, L13). T is cut between rows i and i+1 where all three
- * couplings across the cut, e_i = T(i, i+1), f_i = T(i, i+2) and
- * f_{i-1} = T(i-1, i+1), are at most eps ||T|| in magnitude. The stage keeps
- * a copy of T with these couplings set to zero (T changes by at most about
- * 2 eps ||T|| in norm); every block of consecutive rows between two cuts is
- * then a pentadiagonal matrix of its own, zero-padded as the kernels
+ * Splitting (S5, L13). T is cut between rows i and i+1 where all
+ * h (h + 1) / 2 couplings across the cut, T(j, j+k) for k = 1 .. h and
+ * j = i-k+1 .. i (j >= 0), are at most eps ||T|| in magnitude (for h = 2:
+ * e_i = T(i, i+1), f_i = T(i, i+2) and f_{i-1} = T(i-1, i+1)). The stage
+ * keeps a copy of T with these couplings set to zero (T changes by at most
+ * about h eps ||T|| in norm); every block of consecutive rows between two
+ * cuts is then a band matrix of its own, zero-padded as the kernels
  * require, and is solved on its own, with all thresholds relative to its
  * own norm ||B||. Eigenvalues and brackets are kept block by block: position
  * p of block [a, b) holds the block's eigenvalue p - a (ascending within the
@@ -28,18 +31,21 @@
  * Bisection (S3). Eigenvalue i of a block B (0-based, ascending) gets a
  * bracket [lower_i, upper_i) with
  *     count(lower_i) <= i < count(upper_i),
- * count(x) the number of eigenvalues of B below x by
- * PentadiagonalKernels::count in double precision. The count is exact for a
- * matrix within a few eps ||B|| of B (PentadiagonalKernels.hpp), so the
- * bracket holds the eigenvalue of that matrix, i.e. it is certified up to
- * that backward error.
+ * count(x) the number of eigenvalues of B below x by BandKernels' count
+ * (BandDispatch) in double precision. The count is exact for a matrix
+ * within a few eps ||B|| of B (BandKernels.hpp), so the bracket holds the
+ * eigenvalue of that matrix, i.e. it is certified up to that backward
+ * error.
  *  - Every bracket starts as Gershgorin's interval of B, widened by
  *    2 n eps ||B|| + pivmin on both sides (as LAPACK's dstebz), and is halved
  *    at its midpoint lower + (upper - lower) / 2 until it is at most
  *    2 eps ||B|| wide, or until no double lies strictly between its ends
  *    (only for B = 0, where the width 0 is never reached). ||B|| is the
  *    larger magnitude of the ends of Gershgorin's interval: at least the
- *    spectral radius, at most the largest row sum of |B|. About
+ *    spectral radius, at most the largest row sum of |B|. Row i's sum of
+ *    the magnitudes off the diagonal is formed in a fixed order: the
+ *    entries T(i, i+k) for k = 1 .. h, then T(i-k, i) for k = 1 .. h (for
+ *    h = 2 the order before N6b2b). About
  *    log2(1 / eps) + 1 = 53 midpoints per eigenvalue.
  *  - The bisection tree (S12a). Every index of a block bisects the same
  *    intervals as long as they hold it (the midpoints follow from the
@@ -67,7 +73,7 @@
  * the tree of its range level by level, its threads over the midpoints of a
  * level (all blocks at once); the brackets of all n positions are gathered
  * on every process. The midpoints of a level are counted kCountBatch at a
- * time (PentadiagonalKernels::countBatch, S12b) where so many lie in one
+ * time (BandKernels' countBatch, S12b) where so many lie in one
  * block, the rest one by one; countBatch gives count's counts, so which
  * midpoints share a batch (which depends on the ranges) does not matter.
  *
@@ -168,7 +174,7 @@
  * being made again (S12c): the same counts, fewer of them. Below kIsolationFloor ||B||
  * (2^-154 ||B||, a quarter of quad-double's grouping gap) a position that is
  * not isolated belongs to the safety net (below). Exact double eigenvalues
- * occur: a pentadiagonal T with f != 0 can have eigenvalues of multiplicity
+ * occur: a pentadiagonal T with f != 0 (h = 2) can have eigenvalues of multiplicity
  * 2 (zero diagonal, n = 3: -1, -1, 2).
  * Then the vector, as the separated ones zero outside B's rows:
  *  - d >= kRefineGap ||B|| (2^-80 ||B||): residual inverse iteration. The
@@ -300,7 +306,7 @@
  */
 #pragma once
 
-#include "PentadiagonalKernels.hpp"
+#include "BandKernels.hpp"
 #include "QuadDouble.hpp"
 #include "Timer.hpp"
 
@@ -408,10 +414,11 @@ protected:
     // ---- The bisection (S3, S12).
 
     /**
-     * Midpoints of one block counted at once by PentadiagonalKernels::countBatch
+     * Midpoints of one block counted at once by BandKernels' countBatch
      * (S12b): 8 fills a vector register of AVX-512 and two of AVX2 where the
      * compiler vectorises the loops over the shifts, and gives the processor
-     * eight independent chains of divisions where it does not.
+     * eight independent chains of divisions where it does not. (From h = 6
+     * on, countBatch counts one shift after the other: kBatchPays.)
      */
     static constexpr int kCountBatch = 8;
 
@@ -540,7 +547,7 @@ protected:
         double norm = 0.0;  ///< ||B||: the larger magnitude of Gershgorin's (unwidened) ends
     };
 
-    /// Rows first .. end - 1 of T between two cuts: a pentadiagonal matrix of its own (S5).
+    /// Rows first .. end - 1 of T between two cuts: a band matrix of its own (S5).
     struct Block
     {
         Index first = 0;
@@ -556,32 +563,32 @@ protected:
      *        sums are formed in a fixed order, so every process gets the same
      *        bits. For n = 0: all zero.
      */
-    static Interval startInterval(const PentadiagonalBand &band);
+    static Interval startInterval(const Band &band);
 
     /**
      * @brief Whether T is cut between rows i and i+1 (0 <= i < n - 1): the
-     *        couplings e_i, f_i and f_{i-1} (if i >= 1) are all at most
-     *        @p tau in magnitude. False for NaN.
+     *        couplings T(j, j+k), k = 1 .. h, j = i-k+1 .. i (j >= 0), are
+     *        all at most @p tau in magnitude. False for NaN.
      */
-    static bool isCut(const PentadiagonalBand &band, Index i, double tau);
+    static bool isCut(const Band &band, Index i, double tau);
 
     /**
      * @brief The splitting (see the file comment): m_norm := ||T||, the
      *        blocks into m_blocks, and the copy of T with the couplings
-     *        across the cuts set to zero into m_d, m_e, m_f. Local: every
-     *        process gets the same.
+     *        across the cuts set to zero into m_h, m_d and m_offDiagonals.
+     *        Local: every process gets the same.
      */
-    void split(const PentadiagonalBand &band);
+    void split(const Band &band);
 
     /// The kernels' view of a block, in the split copy of T.
-    PentadiagonalBand blockBand(const Block &block) const;
+    Band blockBand(const Block &block) const;
 
     /// The index in m_blocks of the block that holds position @p position (0 <= position < n).
     Index blockOf(Index position) const;
 
     /**
      * pivmin, which replaces a pivot that is exactly zero
-     * (PentadiagonalKernels::eliminate), for the precision of machine epsilon
+     * (BandKernels::eliminate), for the precision of machine epsilon
      * @p eps and a matrix of norm ||B||, at least the smallest normal double:
      * for counts any tiny value will do, eps^2 ||B||; for factorisations that
      * are solved with, eps ||B||, below the backward error of the solve (S2).
@@ -630,7 +637,7 @@ protected:
      *        grid.
      * @param band  T, the same bits on every process; band.n = n.
      */
-    void bisect(const PentadiagonalBand &band);
+    void bisect(const Band &band);
 
     /**
      * @brief The runs of rule 1 (see the file comment) for the brackets
@@ -885,10 +892,13 @@ protected:
     /// The blocks of the splitting, in order; they cover 0 .. n-1 (after split).
     std::vector<Block> m_blocks;
 
-    /// T with the couplings across the cuts set to zero (after split; n each).
+    /// T's half-bandwidth h (after split).
+    int m_h = 0;
+
+    /// T with the couplings across the cuts set to zero (after split): the diagonal, n entries ...
     std::vector<double> m_d;
-    std::vector<double> m_e;
-    std::vector<double> m_f;
+    /// ... and the h off-diagonals, T(i, i+k) at (k - 1) n + i, zero-padded (h n entries).
+    std::vector<double> m_offDiagonals;
 
     /// The brackets [m_lower[p], m_upper[p]) of all positions, block by block (after bisect; n each, on every process).
     std::vector<double> m_lower;
@@ -959,10 +969,11 @@ public:
      *        the dearest item at once. The isolations count for every
      *        position. Not the MPI's, the BLAS's and LAPACK's own memory,
      *        and not the check of the nets in debug builds (checkNets()).
+     * @param halfBandwidth T's half-bandwidth h.
      * @param threads    The OpenMP threads per process.
      * @param roundBytes As the constructor's.
      */
-    static std::size_t workspaceBytes(const GridPlace &grid, Index n, int threads,
+    static std::size_t workspaceBytes(const GridPlace &grid, Index n, int halfBandwidth, int threads,
                                       std::size_t roundBytes = kRoundBytes);
 
     BisectAndInvIter(const BisectAndInvIter &) = delete;
@@ -971,14 +982,16 @@ public:
     /**
      * @brief All eigenvalues and eigenvectors of T (S11): bisect, group,
      *        vectors (see the file comment). Fails (Log::fail) as bisect()
-     *        and plan(). Collective over the grid; on all threads.
+     *        and plan(), and if band.h is not supported
+     *        (BandDispatch::isSupported). Collective over the grid; on all
+     *        threads.
      * @param band  T, the same bits on every process; band.n = n.
      * @param w     Out: the n eigenvalues in ascending order, on every process.
      * @param z     Out: the local part of the eigenvectors, element-cyclic
      *              (LocalLayout of the grid), column j belonging to w[j].
      * @param ldz   Leading dimension of @p z, at least the local rows.
      */
-    void solve(const PentadiagonalBand &band, double *w, double *z, Index ldz);
+    void solve(const Band &band, double *w, double *z, Index ldz);
 
     /// The times of the parts of the last solve() on this process (all 0 unless timed).
     const Timings &timings() const { return m_timings; }

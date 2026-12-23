@@ -18,10 +18,11 @@
  *
  * Splitting (S5), with tau = eps ||T||, ||T|| = m_norm:
  *  - the blocks cover 0 .. n-1 in order, and a block ends after row i < n-1
- *    exactly where |e_i|, |f_i| and |f_{i-1}| are at most tau (recomputed
- *    here);
- *  - the split copy equals T but for e_i, f_i, f_{i-1} at the cuts, which
- *    are zero, so every block is zero-padded;
+ *    exactly where all couplings across it, |T(j, j+k)| for k = 1 .. h and
+ *    j = i-k+1 .. i (for h = 2: |e_i|, |f_i| and |f_{i-1}|), are at most
+ *    tau (recomputed here);
+ *  - the split copy equals T but for these couplings at the cuts, which are
+ *    zero, so every block is zero-padded;
  *  - constructed T: the identity and T = 0 (blocks of one row), couplings
  *    of exactly eps ||T|| (cut) and of twice that (no cut), a coupling by f
  *    alone across a zero e (no cut, on both sides).
@@ -122,7 +123,6 @@
 #include "DoubleDouble.hpp"
 #include "BisectAndInvIter.hpp"
 #include "Math.hpp"
-#include "PentadiagonalKernels.hpp"
 #include "ProcessGrid.hpp"
 #include "TestBands.hpp"
 #include "TestMatrix.hpp"
@@ -266,7 +266,7 @@ public:
     // ---- S5. Splitting ---------------------------------------------------------------
 
     /// The checks of the splitting (see the file comment) on the stage's blocks and split copy of @p band.
-    static void checkSplit(const BisectAndInvIterTest &stage, const PentadiagonalBand &band, const std::string &where)
+    static void checkSplit(const BisectAndInvIterTest &stage, const EigenExa::Band &band, const std::string &where)
     {
         const Index n = band.n;
         const double tau = kEps * stage.m_norm;
@@ -288,29 +288,46 @@ public:
         {
             cut[static_cast<std::size_t>(block.end - 1)] = true;
         }
+        // T(j, j+k) = band.o[k-1][j] couples rows j .. i with i+1 .. j+k for every i = j .. j+k-1.
+        const auto entry = [&band](int k, Index j) { return band.o[static_cast<std::size_t>(k - 1)][j]; };
         int wrong = 0, altered = 0;
-        for (Index i = 0; i < n; ++i)
+        for (Index i = 0; i + 1 < n; ++i)
         {
-            const auto k = static_cast<std::size_t>(i);
-            if (i + 1 < n)
+            bool small = true;
+            for (int k = 1; k <= band.h; ++k)
             {
-                const bool small = std::fabs(band.e[i]) <= tau && std::fabs(band.f[i]) <= tau &&
-                                   (i == 0 || std::fabs(band.f[i - 1]) <= tau);
-                if (small != cut[k])
+                for (Index j = std::max<Index>(0, i - k + 1); j <= i; ++j)
                 {
-                    ++wrong;
+                    small = small && std::fabs(entry(k, j)) <= tau;
                 }
             }
-            // The copy: e_i, f_i zero after a cut, and f_i zero before one (as f_{i-1} of the next row's cut).
-            const bool cutAfter = cut[k];
-            const bool cutBehind = i + 1 < n && cut[k + 1] && i + 1 < n - 1;
-            const double e = cutAfter ? 0.0 : band.e[i];
-            const double f = (cutAfter || cutBehind) ? 0.0 : band.f[i];
-            if (!Checks::sameBits(stage.m_d[k], band.d[i]) || !Checks::sameBits(stage.m_e[k], e) ||
-                !Checks::sameBits(stage.m_f[k], f))
+            if (small != cut[static_cast<std::size_t>(i)])
             {
-                ++altered;
+                ++wrong;
             }
+        }
+        Checks::check(stage.m_h == band.h && static_cast<Index>(stage.m_offDiagonals.size()) == band.h * n,
+                      where + ": the split copy has the wrong shape");
+        if (!(stage.m_h == band.h && static_cast<Index>(stage.m_offDiagonals.size()) == band.h * n))
+        {
+            return;
+        }
+        // The copy: T(j, j+k) zero if a cut lies after one of the rows j .. j+k-1 (before the last row).
+        for (Index j = 0; j < n; ++j)
+        {
+            bool same = Checks::sameBits(stage.m_d[static_cast<std::size_t>(j)], band.d[j]);
+            for (int k = 1; k <= band.h; ++k)
+            {
+                bool across = false;
+                for (Index i = j; i < std::min(j + k, n - 1); ++i)
+                {
+                    across = across || cut[static_cast<std::size_t>(i)];
+                }
+                const double expected = across ? 0.0 : entry(k, j);
+                same = same && Checks::sameBits(
+                                   stage.m_offDiagonals[static_cast<std::size_t>((k - 1) * n + j)], expected);
+            }
+            altered += same ? 0 : 1;
         }
         Checks::check(wrong == 0, where + ": " + std::to_string(wrong) + " cuts where the couplings are not small, "
                       "or the reverse");
@@ -324,7 +341,12 @@ public:
         const ProcessGrid alone(MPI_COMM_SELF, GridOrder::ColumnMajor);
         const Index n = static_cast<Index>(d.size());
         BisectAndInvIterTest stage(alone, n);
-        const PentadiagonalBand band{n, d.data(), e.data(), f.data()};
+        EigenExa::Band band;
+        band.n = n;
+        band.h = 2;
+        band.d = d.data();
+        band.o[0] = e.data();
+        band.o[1] = f.data();
         stage.split(band);
         std::string sizes;
         for (const Block &block : stage.m_blocks)
@@ -359,7 +381,7 @@ public:
      * @p start), by bisecting it alone: the definition of the brackets (S3)
      * that the bisection tree of S12a reproduces.
      */
-    static void bracketAlone(const PentadiagonalBand &band, const Interval &start, Index i, double &lower,
+    static void bracketAlone(const EigenExa::Band &band, const Interval &start, Index i, double &lower,
                              double &upper)
     {
         const double pivmin = countPivmin(kEps, start.norm);
@@ -374,7 +396,7 @@ public:
             {
                 break;  // no double between low and high (B = 0)
             }
-            if (PentadiagonalKernels::count<double>(band, middle, pivmin) <= i)
+            if (BandDispatch::count<double>(band, middle, pivmin) <= i)
             {
                 low = middle;
             }
@@ -390,7 +412,7 @@ public:
     static void checkBand(const ProcessGrid &grid, const Band &band, const std::string &where)
     {
         const Index n = band.n;
-        const PentadiagonalBand view = band.view();
+        const EigenExa::Band view = band.view();
         BisectAndInvIterTest stage(grid, n);
         stage.bisect(view);
         checkSplit(stage, view, where);
@@ -431,7 +453,7 @@ public:
         int uncertified = 0, wide = 0, disordered = 0, inexact = 0;
         for (const Block &block : stage.m_blocks)
         {
-            const PentadiagonalBand blockView = stage.blockBand(block);
+            const EigenExa::Band blockView = stage.blockBand(block);
             const double blockNorm = block.start.norm;
             const double pivmin = countPivmin(kEps, blockNorm);
             const double unit = kEps * blockNorm;  // eps ||B||
@@ -442,8 +464,8 @@ public:
                 const double low = lower[static_cast<std::size_t>(p)];
                 const double high = upper[static_cast<std::size_t>(p)];
                 // 1. Certified.
-                if (!(PentadiagonalKernels::count<double>(blockView, low, pivmin) <= i &&
-                      i < PentadiagonalKernels::count<double>(blockView, high, pivmin)))
+                if (!(BandDispatch::count<double>(blockView, low, pivmin) <= i &&
+                      i < BandDispatch::count<double>(blockView, high, pivmin)))
                 {
                     ++uncertified;
                 }
@@ -475,10 +497,10 @@ public:
                     for (const double c : kWidenings)
                     {
                         const DoubleDouble delta(c * unit);
-                        if (PentadiagonalKernels::count<DoubleDouble>(blockView, DoubleDouble(low) - delta, pivminDD) <=
+                        if (BandDispatch::count<DoubleDouble>(blockView, DoubleDouble(low) - delta, pivminDD) <=
                                 i &&
-                            i < PentadiagonalKernels::count<DoubleDouble>(blockView, DoubleDouble(high) + delta,
-                                                                          pivminDD))
+                            i < BandDispatch::count<DoubleDouble>(blockView, DoubleDouble(high) + delta,
+                                                                  pivminDD))
                         {
                             widening = c;
                             break;
@@ -571,12 +593,18 @@ public:
     // ---- S6. Separated eigenvalues ------------------------------------------------------------
 
     /// ||T||_F of the band.
-    static double frobeniusNorm(const PentadiagonalBand &band)
+    static double frobeniusNorm(const EigenExa::Band &band)
     {
         double squares = 0.0;
         for (Index r = 0; r < band.n; ++r)
         {
-            squares += band.d[r] * band.d[r] + 2.0 * (band.e[r] * band.e[r] + band.f[r] * band.f[r]);
+            double off = 0.0;
+            for (int k = 0; k < band.h; ++k)
+            {
+                const double value = band.o[static_cast<std::size_t>(k)][r];
+                off += value * value;
+            }
+            squares += band.d[r] * band.d[r] + 2.0 * off;
         }
         return std::sqrt(squares);
     }
@@ -590,7 +618,7 @@ public:
      * (a dot product of length 200 in double precision is off by up to about
      * 1e-15 itself).
      */
-    static void measure(const PentadiagonalBand &view, const double *z, Index ldz, const double *w,
+    static void measure(const EigenExa::Band &view, const double *z, Index ldz, const double *w,
                         const std::vector<Index> &columns, double &residual, double &pair)
     {
         const Index n = view.n;
@@ -605,7 +633,7 @@ public:
             {
                 x[static_cast<std::size_t>(r)] = DoubleDouble(zj[r]);
             }
-            PentadiagonalKernels::apply<DoubleDouble>(view, x.data(), y.data());
+            BandDispatch::apply<DoubleDouble>(view, x.data(), y.data());
             DoubleDouble squares(0.0);
             for (Index r = 0; r < n; ++r)
             {
@@ -713,7 +741,7 @@ public:
                              const std::string &where, bool blockPath, Accuracy &accuracy)
     {
         const Index n = band.n;
-        const PentadiagonalBand view = band.view();
+        const EigenExa::Band view = band.view();
         const Gathered result = solveVectors(grid, stage, blockPath);
         const Statistics &statistics = result.statistics;
         const GroupStatistics &groups = statistics.groups;

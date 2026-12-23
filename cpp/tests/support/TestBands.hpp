@@ -36,7 +36,7 @@
  */
 #pragma once
 
-#include "PentadiagonalKernels.hpp"
+#include "BandKernels.hpp"
 #include "ProcessGrid.hpp"
 
 #include "EigenExa/Types.hpp"
@@ -59,8 +59,17 @@ public:
         std::vector<double> d, e, f;
         std::vector<double> lambda;  ///< The reference eigenvalues, ascending
 
-        /// The kernels' view of T.
-        PentadiagonalBand view() const { return {n, d.data(), e.data(), f.data()}; }
+        /// The kernels' view of T (h = 2).
+        EigenExa::Band view() const
+        {
+            EigenExa::Band band;
+            band.n = n;
+            band.h = 2;
+            band.d = d.data();
+            band.o[0] = e.data();
+            band.o[1] = f.data();
+            return band;
+        }
 
         /**
          * The subdiagonals in the layout of DivideAndConquer::solve: 2 lde
