@@ -1,0 +1,376 @@
+// Step N6b1 (optimisation.md, N6): forms of the batched count for icpx.
+// After N6b1, benchmark_count on Varuna (icpx) showed countBatch for W = 4
+// 60 % and for W = 8 8 % slower than before (5.55 -> 8.90, 8.62 -> 9.27 ns),
+// the plain count 20 % faster; GCC 13 with -march=native shows no
+// difference. This probe times the old code and generic forms of the new one
+// side by side, all for H = 2 and in double, to find the form icpx compiles
+// as well as the old one. Not part of the library.
+//
+//   original  PentadiagonalKernels::countBatch before N6b1 (two named
+//             pointers to the pivotal rows r-2, r-1; the signs as
+//             (a < 0) != (b < 0));
+//   current   BandKernels<2>::countBatch (src/BandKernels.hpp): an array of
+//             H pointers, the signs as an int parity (^=);
+//   chain     as current, the signs as a chain of != on bools, in the old
+//             order (for H = 2 the old expression);
+//   inline    as chain, without the pointer array: the pivotal rows indexed
+//             by their slot (row mod (H + 1)) at every use.
+// Every variant's counts are checked against the original's.
+//
+// Build (from this directory):
+//   icpx -std=c++20 -O3 -xHost -fp-model=precise -I../../src -I../../include -o batch_variants batch_variants.cpp
+//   g++ -std=c++20 -O3 -march=native -I../../src -I../../include -o batch_variants batch_variants.cpp
+// Run: ./batch_variants [--n 20000] [--shifts 512] [--repeat 5]
+
+#include "BandKernels.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+using EigenExa::BandKernels;
+using EigenExa::Index;
+using EigenExa::SymmetricBand;
+
+// ---- original: PentadiagonalKernels::countBatch before N6b1, verbatim but for the band's type ----------
+
+template <int W>
+static void original(const SymmetricBand<2> &b, const double *x, const double &pivmin, Index *below)
+{
+    using Real = double;
+    const Index n = b.n;
+    const double *e = b.o[0];
+    const double *f = b.o[1];
+    const Real zero(0.0);
+    Real pivotal[3][5][W];
+    for (auto &pivotalRow : pivotal)
+    {
+        for (auto &entry : pivotalRow)
+        {
+            for (Real &value : entry)
+            {
+                value = zero;
+            }
+        }
+    }
+    Index counts[W] = {};
+    for (Index r = 0; r < n; ++r)
+    {
+        Real (*rowMinus2)[W] = pivotal[(r + 1) % 3];
+        Real (*rowMinus1)[W] = pivotal[(r + 2) % 3];
+        const Real left2(r >= 2 ? f[r - 2] : 0.0);
+        const Real left1(r >= 1 ? e[r - 1] : 0.0);
+        const Real diagonal(b.d[r]);
+        const Real right1(e[r]);
+        const Real right2(f[r]);
+        Real row[7][W];
+        int negativeRatio[W];
+        for (int s = 0; s < W; ++s)
+        {
+            row[0][s] = left2;
+            row[1][s] = left1;
+            row[2][s] = diagonal - x[s];
+            row[3][s] = right1;
+            row[4][s] = right2;
+            row[5][s] = zero;
+            row[6][s] = zero;
+            negativeRatio[s] = (rowMinus1[0][s] < zero) != (rowMinus2[0][s] < zero);
+        }
+        for (int k = 0; k < 2; ++k)
+        {
+            if (r < 2 - k)
+            {
+                continue;
+            }
+            Real (*pivot)[W] = k == 0 ? rowMinus2 : rowMinus1;
+            for (int s = 0; s < W; ++s)
+            {
+                const bool exchange = std::abs(row[k][s]) > std::abs(pivot[0][s]);
+                Real larger[5];
+                Real smaller[5];
+                for (int c = 0; c < 5; ++c)
+                {
+                    const Real entry = row[k + c][s];
+                    const Real pivotEntry = pivot[c][s];
+                    larger[c] = exchange ? entry : pivotEntry;
+                    smaller[c] = exchange ? pivotEntry : entry;
+                }
+                negativeRatio[s] ^= static_cast<int>(exchange);
+                const bool nonzero = !(larger[0] == zero);
+                const Real m = nonzero ? smaller[0] / larger[0] : zero;
+                row[k][s] = smaller[0];
+                for (int c = 1; c < 5; ++c)
+                {
+                    const Real eliminated = smaller[c] - m * larger[c];
+                    row[k + c][s] = nonzero ? eliminated : smaller[c];
+                }
+                for (int c = 0; c < 5; ++c)
+                {
+                    pivot[c][s] = larger[c];
+                }
+            }
+        }
+        Real (*current)[W] = pivotal[r % 3];
+        for (int s = 0; s < W; ++s)
+        {
+            row[2][s] = row[2][s] == zero ? pivmin : row[2][s];
+            const int oldSigns = (rowMinus1[0][s] < zero) != (rowMinus2[0][s] < zero);
+            const int newSign = row[2][s] < zero;
+            counts[s] += (negativeRatio[s] ^ oldSigns) ^ newSign;
+            for (int c = 0; c < 5; ++c)
+            {
+                current[c][s] = row[2 + c][s];
+            }
+        }
+    }
+    for (int s = 0; s < W; ++s)
+    {
+        below[s] = counts[s];
+    }
+}
+
+// ---- chain and inline: BandKernels<H>::countBatch's body with the two changes ----------------------------
+
+/// Entry c = 0 .. 2H of row r of T without the shift (as BandKernels::entry).
+template <int H>
+static double entryOf(const SymmetricBand<H> &band, Index r, int c)
+{
+    if (c < H)
+    {
+        const Index column = r - H + c;
+        return column >= 0 ? band.o[static_cast<std::size_t>(H - c - 1)][column] : 0.0;
+    }
+    return c == H ? band.d[r] : band.o[static_cast<std::size_t>(c - H - 1)][r];
+}
+
+template <int H, int W, bool kPointers>
+static void generic(const SymmetricBand<H> &band, const double *x, const double &pivmin, Index *below)
+{
+    using Real = double;
+    constexpr int kWidth = 2 * H + 1;
+    constexpr int kRow = 3 * H + 1;
+    constexpr int kSlots = H + 1;
+    const Index n = band.n;
+    const Real zero(0.0);
+    Real pivotal[kSlots][kWidth][W];
+    for (auto &pivotalRow : pivotal)
+    {
+        for (auto &value : pivotalRow)
+        {
+            for (Real &shift : value)
+            {
+                shift = zero;
+            }
+        }
+    }
+    Index counts[W] = {};
+    for (Index r = 0; r < n; ++r)
+    {
+        Real (*pivots[H])[W];
+        if constexpr (kPointers)
+        {
+            for (int k = 0; k < H; ++k)
+            {
+                pivots[k] = pivotal[(r + 1 + k) % kSlots];
+            }
+        }
+        const auto pivotRow = [&](int k) -> Real (*)[W] {
+            if constexpr (kPointers)
+            {
+                return pivots[k];
+            }
+            else
+            {
+                return pivotal[(r + 1 + k) % kSlots];
+            }
+        };
+        Real entries[kWidth];
+        for (int c = 0; c < kWidth; ++c)
+        {
+            entries[c] = Real(entryOf(band, r, c));
+        }
+        Real row[kRow][W];
+        int negativeRatio[W];
+        for (int s = 0; s < W; ++s)
+        {
+            for (int c = 0; c < kRow; ++c)
+            {
+                row[c][s] = c < kWidth ? (c == H ? entries[c] - x[s] : entries[c]) : zero;
+            }
+            // The signs of the old pivots as a chain of != in the old order: row r-1's first.
+            bool parity = pivotRow(H - 1)[0][s] < zero;
+            for (int k = H - 2; k >= 0; --k)
+            {
+                parity = parity != (pivotRow(k)[0][s] < zero);
+            }
+            negativeRatio[s] = parity;
+        }
+        for (int k = 0; k < H; ++k)
+        {
+            if (r < H - k)
+            {
+                continue;
+            }
+            Real (*pivot)[W] = pivotRow(k);
+            for (int s = 0; s < W; ++s)
+            {
+                const bool exchange = std::abs(row[k][s]) > std::abs(pivot[0][s]);
+                Real larger[kWidth];
+                Real smaller[kWidth];
+                for (int c = 0; c < kWidth; ++c)
+                {
+                    const Real rowEntry = row[k + c][s];
+                    const Real pivotEntry = pivot[c][s];
+                    larger[c] = exchange ? rowEntry : pivotEntry;
+                    smaller[c] = exchange ? pivotEntry : rowEntry;
+                }
+                negativeRatio[s] ^= static_cast<int>(exchange);
+                const bool nonzero = !(larger[0] == zero);
+                const Real m = nonzero ? smaller[0] / larger[0] : zero;
+                row[k][s] = smaller[0];
+                for (int c = 1; c < kWidth; ++c)
+                {
+                    const Real eliminated = smaller[c] - m * larger[c];
+                    row[k + c][s] = nonzero ? eliminated : smaller[c];
+                }
+                for (int c = 0; c < kWidth; ++c)
+                {
+                    pivot[c][s] = larger[c];
+                }
+            }
+        }
+        Real (*current)[W] = pivotal[r % kSlots];
+        for (int s = 0; s < W; ++s)
+        {
+            row[H][s] = row[H][s] == zero ? pivmin : row[H][s];
+            bool oldParity = pivotRow(H - 1)[0][s] < zero;
+            for (int k = H - 2; k >= 0; --k)
+            {
+                oldParity = oldParity != (pivotRow(k)[0][s] < zero);
+            }
+            const int oldSigns = oldParity;
+            const int newSign = row[H][s] < zero;
+            counts[s] += (negativeRatio[s] ^ oldSigns) ^ newSign;
+            for (int c = 0; c < kWidth; ++c)
+            {
+                current[c][s] = row[H + c][s];
+            }
+        }
+    }
+    for (int s = 0; s < W; ++s)
+    {
+        below[s] = counts[s];
+    }
+}
+
+// ---- timing ----------------------------------------------------------------------------------------------
+
+using Kernel = void (*)(const SymmetricBand<2> &, const double *, const double &, Index *);
+
+template <int W>
+static void current(const SymmetricBand<2> &band, const double *x, const double &pivmin, Index *below)
+{
+    BandKernels<2>::countBatch<double, W>(band, x, pivmin, below);
+}
+
+struct Variant
+{
+    const char *name;
+    Kernel kernel[3];  // W = 2, 4, 8
+};
+
+int main(int argc, char **argv)
+{
+    Index n = 20000;
+    Index shiftCount = 512;
+    int repeat = 5;
+    for (int k = 1; k + 1 < argc; k += 2)
+    {
+        const std::string option = argv[k];
+        const long value = std::atol(argv[k + 1]);
+        if (option == "--n")
+        {
+            n = value;
+        }
+        else if (option == "--shifts")
+        {
+            shiftCount = value;
+        }
+        else if (option == "--repeat")
+        {
+            repeat = static_cast<int>(value);
+        }
+    }
+    std::mt19937_64 generator(1);
+    std::uniform_real_distribution<double> uniform(-1.0, 1.0);
+    std::vector<double> d(static_cast<std::size_t>(n)), e(static_cast<std::size_t>(n), 0.0),
+        f(static_cast<std::size_t>(n), 0.0);
+    for (Index i = 0; i < n; ++i)
+    {
+        d[i] = uniform(generator);
+        e[i] = i + 1 < n ? uniform(generator) : 0.0;
+        f[i] = i + 2 < n ? uniform(generator) : 0.0;
+    }
+    const SymmetricBand<2> band{n, d.data(), {e.data(), f.data()}};
+    std::vector<double> shifts(static_cast<std::size_t>(shiftCount));
+    for (double &x : shifts)
+    {
+        x = 3.0 * uniform(generator);
+    }
+    const double pivmin = 1e-300;
+
+    const Variant variants[] = {
+        {"original", {original<2>, original<4>, original<8>}},
+        {"current", {current<2>, current<4>, current<8>}},
+        {"chain", {generic<2, 2, true>, generic<2, 4, true>, generic<2, 8, true>}},
+        {"inline", {generic<2, 2, false>, generic<2, 4, false>, generic<2, 8, false>}},
+    };
+    constexpr int kWidths[] = {2, 4, 8};
+    constexpr std::size_t kVariants = std::size(variants);
+    double fastest[kVariants][3];
+    for (auto &row : fastest)
+    {
+        std::fill(std::begin(row), std::end(row), std::numeric_limits<double>::infinity());
+    }
+    std::vector<Index> reference(shifts.size()), counts(shifts.size());
+    long differ = 0;
+    for (int round = 0; round < repeat; ++round)
+    {
+        for (int w = 0; w < 3; ++w)
+        {
+            for (std::size_t v = 0; v < kVariants; ++v)
+            {
+                std::vector<Index> &out = v == 0 ? reference : counts;
+                const auto start = std::chrono::steady_clock::now();
+                for (std::size_t s = 0; s < shifts.size(); s += static_cast<std::size_t>(kWidths[w]))
+                {
+                    variants[v].kernel[w](band, &shifts[s], pivmin, &out[s]);
+                }
+                const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start)
+                                      .count() /
+                                  (static_cast<double>(n) * static_cast<double>(shifts.size()));
+                fastest[v][w] = std::min(fastest[v][w], ns);
+                for (std::size_t s = 0; v > 0 && s < shifts.size(); ++s)
+                {
+                    differ += counts[s] != reference[s] ? 1 : 0;
+                }
+            }
+        }
+    }
+    std::printf("n = %ld, %ld shifts, fastest of %d (ns per row and shift); counts differing from the original's: "
+                "%ld\n",
+                static_cast<long>(n), static_cast<long>(shiftCount), repeat, differ);
+    std::printf("  %-10s %8s %8s %8s\n", "variant", "W = 2", "W = 4", "W = 8");
+    for (std::size_t v = 0; v < kVariants; ++v)
+    {
+        std::printf("  %-10s %8.2f %8.2f %8.2f\n", variants[v].name, fastest[v][0], fastest[v][1], fastest[v][2]);
+    }
+    return differ == 0 ? 0 : 1;
+}

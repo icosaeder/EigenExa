@@ -1712,6 +1712,20 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         faster (12.3), the batch within the noise (the sandbox's
         timings vary by 5 to 50 % between runs today: *Kon*, a run of
         `benchmark_count` before and after on Varuna would settle it).
+        *Varuna* (Kon, icpx, `build-ilp64`; ns per row and shift, before
+        / after): count 17.07 / 13.58 (20 % faster), countBatch W = 2
+        7.14 / 7.17, W = 4 5.55 / 8.90 (60 % slower), W = 8 8.62 / 9.27
+        (8 % slower; BI2 uses W = 8). GCC 13 with `-march=native` (the
+        sandbox, the fastest of 6 alternating runs): 4.70 / 4.56 at W = 8,
+        5.64 / 5.82 at W = 4, no regression. So a form icpx compiles less
+        well: `prototype/bench/batch_variants.cpp` times the old code
+        ("original"), N6b1's ("current"), N6b1's with the old pivots'
+        signs as a chain of != on bools in the old order ("chain", for
+        H = 2 the old expression), and that without the array of
+        pointers to the pivotal rows ("inline"), all for H = 2; GCC
+        (quiet run): original 5.39 / 4.36, current 5.82 / 4.62, chain
+        5.46 / 4.33, inline 5.64 / 4.30 ns at W = 4 / 8. *Pending:* Kon's
+        run with icpx on Varuna, which decides the form.
       - `tests/test_band_kernels.cpp` (CTest `band_kernels`) replaces
         `test_pentadiagonal_kernels`: the same checks (counts, the batched
         counts, the solves against DGBTRF / DGBTRS with kl = ku = H,

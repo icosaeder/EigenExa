@@ -6,3 +6,4 @@ float128_diag.optrpt
 repro
 band_kernels
 multiply_probe
+batch_variants
