@@ -1,0 +1,865 @@
+// Step R2 (optimisation.md, N6b2c): the count of eigenvalues below a shift
+// by Kaufman's retraction algorithm on the band, as a probe: its correctness
+// in double, double-double and quad-double, and its cost against the
+// library's count (BandKernels<H>::count). Not part of the library.
+//
+// L. Kaufman, "The retraction algorithm for factoring banded symmetric
+// matrices", Numer. Linear Algebra Appl. 14 (2007) 237-254. The prototype,
+// with the derivation of the fill: prototype/retraction.py (R1).
+//
+// The count reduces T - x I by congruences to 1x1 and 2x2 blocks
+// (Bunch-Kaufman's algorithm D, alpha = (1 + sqrt 17) / 8, Kon's choice
+// after R1); the count is the negative 1x1 pivots plus the 2x2 pivots (each
+// has det < 0). The reduced matrix is kept as its lower band, column by
+// column: window[j mod kSlots][k] = S(j + k, j), k = 0 .. H, the columns p
+// .. p + 2H live, loaded from T as they enter. A 2x2 pivot on p and p+1
+// after the interchange of p+1 and r (rho = r - p) uses the paper's reverse
+// formulation (section 2, (8)): with B the trailing matrix after the
+// interchange, Y its coupling to the pivot, E the pivot, the congruences Q
+// in the planes (j, rho-2) (from the second column of L = Y E^-1, as the
+// prototype's z2) are applied to B and to the rows of Y and L first; B stays
+// in the band throughout, and then the rank-2 correction Y E^-1 Y^T, in
+// its transformed form, is subtracted on the band only (its part outside
+// the band is zero in exact arithmetic). So the fill is never formed. The
+// correction is y1[i] l0[j] + y2[i] l1[j] for i >= j (only y2[i] l1[j] in
+// the rows i >= H-1, where y1 is zero). Not yet: the paper's split of the
+// correction into regions, which saves a further part of its cost.
+//
+// Checks (any failure: exit code 1):
+//   1. The probes' search of N6b2c: integer bands with entries in {-1, 0, 1}
+//      (every tenth the band of ones with zero diagonal), n = 3 .. 40, at the
+//      integer shifts -4 .. 4: the count within the eigenvalues of dsyev
+//      within 1e-9 ||T|| of the shift, in double, double-double and
+//      quad-double. The library's count is checked the same way and its
+//      wrong counts reported (not a failure).
+//   2. Generated bands (normal, outer, graded, ones, zero diagonal), n = 300:
+//      at the midpoints of the gaps between dsyev's eigenvalues wider than
+//      1e-9 ||T||, the count exact, in the three types; at the eigenvalues and
+//      at eigenvalues of leading submatrices, within 1e-9 ||T||; reported:
+//      the radius of the double counts (the smallest r such that the count
+//      lies between the eigenvalues below x - r and below x + r) in u ||T||.
+// Timing: ns per row of the count, retraction against the library, in
+// double, double-double and quad-double, at 8 shifts across the spectrum of
+// a normal and of an outer band (n = 2000; --large N adds the double counts
+// at n = N); with the 2x2 pivots and retractions per row. Where the library
+// batches its double counts (kBatchPays, H <= 4, as BI2's bisection does),
+// also its countBatch of the 8 shifts, per shift.
+//
+// Build (from this directory; IEEE semantics for double-double and
+// quad-double, as band_kernels.cpp):
+//   g++ -std=c++20 -O3 -march=native -ffp-contract=off -I../../src -I../../include
+//       -o retraction_count retraction_count.cpp -llapack
+//   icpx -std=c++20 -O3 -xHost -fp-model=precise -ffp-contract=off -I../../src -I../../include
+//       -o retraction_count retraction_count.cpp -qmkl=sequential
+// (one command line each; -DRETRACTION_CHECKS adds the check that every
+// interchange of the retraction leaves nothing outside the band)
+// Run: ./retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,8]
+
+#include "BandKernels.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+using EigenExa::BandKernels;
+using EigenExa::DoubleDouble;
+using EigenExa::Index;
+using EigenExa::QuadDouble;
+using EigenExa::SymmetricBand;
+
+extern "C" void dsyev_(const char *jobz, const char *uplo, const int *n, double *a, const int *lda, double *w,
+                       double *work, const int *lwork, int *info, std::size_t, std::size_t);
+
+// --------------------------------------------------------------------------
+// The retraction count
+// --------------------------------------------------------------------------
+
+/// What a count did: 2x2 pivots, congruences of the retraction, and their interchanges.
+struct Statistics
+{
+    Index twos = 0;
+    Index retractions = 0;
+    Index interchanges = 0;
+};
+
+static constexpr double kAlpha = 0.64038820320220756;  // (1 + sqrt 17) / 8, Bunch and Kaufman's alpha
+
+static constexpr int powerOfTwoAtLeast(int value)
+{
+    int p = 1;
+    while (p < value)
+    {
+        p *= 2;
+    }
+    return p;
+}
+
+template <int H>
+class RetractionCount
+{
+private:
+    static constexpr int kSlots = powerOfTwoAtLeast(2 * H + 2);  ///< Columns held: p .. p + 2H.
+    static constexpr int kColumn = H + 1;                       ///< S(j + k, j), k = 0 .. H.
+    static constexpr int kFill = 2 * H;                         ///< Rows of Y: reduced rows 0 .. rho + H - 2.
+
+    template <class Real>
+    static Real magnitude(const Real &x)
+    {
+        return BandKernels<H>::magnitude(x);
+    }
+
+    /// The reduced matrix's lower band.
+    template <class Real>
+    struct Window
+    {
+        Real column[kSlots][kColumn];
+        Index loaded = 0;  ///< Columns 0 .. loaded-1 have been loaded from T.
+
+        Real *at(Index j) { return column[j & (kSlots - 1)]; }
+        /// S(i, j) = S(j, i), |i - j| <= H.
+        Real &entry(Index i, Index j) { return i >= j ? at(j)[i - j] : at(i)[j - i]; }
+
+        void load(const SymmetricBand<H> &band, const Real &x, Index upTo)
+        {
+            for (const Index end = std::min(band.n, upTo); loaded < end; ++loaded)
+            {
+                Real *c = at(loaded);
+                c[0] = Real(band.d[loaded]) - x;
+                for (int k = 1; k <= H; ++k)
+                {
+                    c[k] = Real(band.o[static_cast<std::size_t>(k - 1)][loaded]);
+                }
+            }
+        }
+    };
+
+    /// S := P S P for the interchange P of g < b (both >= base, b - g <= H): the entries are within the band of both.
+    template <class Real>
+    static void interchange(Window<Real> &w, Index n, Index base, Index g, Index b)
+    {
+        const Index last = std::min(n - 1, g + H);
+        for (Index k = base; k <= last; ++k)
+        {
+            if (k != g && k != b)
+            {
+                std::swap(w.entry(g, k), w.entry(b, k));
+            }
+        }
+#ifdef RETRACTION_CHECKS
+        for (Index k = last + 1; k <= std::min(n - 1, b + H); ++k)
+        {
+            if (!(w.entry(b, k) == Real(0.0)))
+            {
+                std::fprintf(stderr, "interchange: S(%ld, %ld) != 0 outside the band of %ld\n", static_cast<long>(b),
+                             static_cast<long>(k), static_cast<long>(g));
+                std::abort();
+            }
+        }
+#endif
+        std::swap(w.entry(g, g), w.entry(b, b));
+    }
+
+    /// S := T S T^T, T = I - c e_g e_b^T (row and column g minus c times row and column b).
+    template <class Real>
+    static void congruence(Window<Real> &w, Index n, Index base, Index g, Index b, const Real &c)
+    {
+        const Real gb = w.entry(g, b);
+        w.entry(g, g) = w.entry(g, g) - c * gb - c * (gb - c * w.entry(b, b));
+        const Index last = std::min(n - 1, g + H);
+        for (Index k = base; k <= last; ++k)
+        {
+            if (k != g)
+            {
+                w.entry(g, k) = w.entry(g, k) - c * w.entry(b, k);
+            }
+        }
+    }
+
+public:
+    RetractionCount() = delete;
+
+    /// The number of eigenvalues of T below @p x.
+    template <class Real>
+    static Index count(const SymmetricBand<H> &band, const Real &x, Statistics *statistics = nullptr)
+    {
+        const Index n = band.n;
+        const Real zero(0.0);
+        const Real alpha(kAlpha);
+        Window<Real> w;
+        Index below = 0;
+        Index p = 0;
+        while (p < n)
+        {
+            w.load(band, x, p + 2 * H + 1);
+            const Index top = std::min(n, p + H + 1);  // rows p+1 .. top-1 of column p
+            Real *cp = w.at(p);
+            const Real a11 = cp[0];
+            Real lambda = zero;
+            Index r = p;
+            for (Index i = p + 1; i < top; ++i)
+            {
+                const Real v = magnitude(cp[i - p]);
+                if (v > lambda)
+                {
+                    lambda = v;
+                    r = i;
+                }
+            }
+            // The tests as ratios: alpha lambda^2 > |a11| sigma underflows for tiny lambda (in the search, a
+            // rounding residue of 1.5e-263 in quad-double over a11 = 0), and a 1x1 pivot on a11 = 0 follows.
+            bool two = false;
+            if (!(lambda == zero))
+            {
+                if (a11 == zero)
+                {
+                    two = true;
+                }
+                else if (magnitude(a11) < alpha * lambda)
+                {
+                    Real sigma = zero;  // column r, its diagonal included (sigma >= lambda)
+                    for (Index i = std::max(p, r - H); i <= std::min(n - 1, r + H); ++i)
+                    {
+                        const Real v = magnitude(w.entry(i, r));
+                        sigma = v > sigma ? v : sigma;
+                    }
+                    two = magnitude(a11) / lambda < alpha * (lambda / sigma);
+                }
+            }
+            if (!two)
+            {
+                below += a11 < zero ? 1 : 0;
+                if (!(lambda == zero))
+                {
+                    pivot1(w, p, static_cast<int>(top - p - 1));
+                }
+                p += 1;
+            }
+            else
+            {
+                below += 1;
+                pivot2(w, n, p, r, statistics);
+                p += 2;
+            }
+        }
+        return below;
+    }
+
+private:
+    /// The 1x1 pivot S(p, p) on the rows p+1 .. p+length.
+    template <class Real>
+    static void pivot1(Window<Real> &w, Index p, int length)
+    {
+        Real *cp = w.at(p);
+        const Real a11 = cp[0];
+        Real l[H];
+        for (int k = 0; k < length; ++k)
+        {
+            l[k] = cp[k + 1] / a11;
+        }
+        for (int j = 0; j < length; ++j)  // column p+1+j, rows p+1+j .. p+length: S(i, j) -= l_i a_j
+        {
+            Real *c = w.at(p + 1 + j);
+            const Real aj = cp[j + 1];
+            for (int t = 0; j + t < length; ++t)
+            {
+                c[t] = c[t] - l[j + t] * aj;
+            }
+        }
+    }
+
+    /// The 2x2 pivot on p and r (interchanged with p+1), the retraction, the correction.
+    template <class Real>
+    static void pivot2(Window<Real> &w, Index n, Index p, Index r, Statistics *statistics)
+    {
+        const Real zero(0.0);
+        const int rho = static_cast<int>(r - p);
+        const Index base = p + 2;
+        const Index reduced = n - base;  // order of the reduced matrix
+        const int ny1 = static_cast<int>(std::min<Index>(H - 1, reduced));
+        const int ny2 = static_cast<int>(std::min<Index>(rho + H - 1, reduced));
+        const int nw = static_cast<int>(std::min<Index>(H, reduced));
+        const Real a = w.entry(p, p);
+        const Real b = w.entry(r, p);
+        const Real c = w.entry(r, r);
+        // Y: the couplings of p (y1) and of the old row r (y2) with the reduced rows, after the interchange (the old
+        // row p+1 is at r); v: those of the old row p+1, which become row r of B.
+        Real y1[kFill];
+        Real y2[kFill];
+        Real v[kFill];
+        for (int t = 0; t < ny2; ++t)
+        {
+            const Index i = base + t;
+            if (i == r)
+            {
+                y1[t] = w.entry(p + 1, p);
+                y2[t] = w.entry(p + 1, r);
+                v[t] = w.entry(p + 1, p + 1);
+            }
+            else
+            {
+                y1[t] = t < ny1 ? w.entry(i, p) : zero;
+                y2[t] = w.entry(i, r);
+                v[t] = t < nw ? w.entry(i, p + 1) : zero;
+            }
+        }
+        if (rho > 1)  // B: row and column r become those of the old row p+1
+        {
+            for (int t = 0; t < ny2; ++t)
+            {
+                w.entry(base + t, r) = v[t];
+            }
+        }
+        // L = Y E^-1 (E = [a b; b c], as LAPACK's dsytf2)
+        const Real d11 = c / b;
+        const Real d22 = a / b;
+        const Real f = (Real(1.0) / (d11 * d22 - Real(1.0))) / b;
+        Real l0[kFill];
+        Real l1[kFill];
+        for (int t = 0; t < ny2; ++t)
+        {
+            l0[t] = f * (d11 * y1[t] - y2[t]);
+            l1[t] = f * (d22 * y2[t] - y1[t]);
+        }
+        if (statistics != nullptr)
+        {
+            ++statistics->twos;
+        }
+        // The retraction: congruences in the planes (j, rho-2) of the reduced matrix, on B and on the rows of Y, L.
+        if (rho >= 3)
+        {
+            const int bb = rho - 2;
+            const Index last = std::min<Index>(rho + H - 2, reduced - 1);  // the fill's last row
+            for (int j = 0; j < rho - 2; ++j)
+            {
+                if (j + H + 1 > last)
+                {
+                    break;  // no fill in this column or the later ones
+                }
+                if (magnitude(l1[j]) > magnitude(l1[bb]))
+                {
+                    interchange(w, n, base, base + j, base + bb);
+                    std::swap(y1[j], y1[bb]);
+                    std::swap(y2[j], y2[bb]);
+                    std::swap(l0[j], l0[bb]);
+                    std::swap(l1[j], l1[bb]);
+                    if (statistics != nullptr)
+                    {
+                        ++statistics->interchanges;
+                    }
+                }
+                if (l1[bb] == zero)
+                {
+                    continue;  // both zero: no fill here
+                }
+                const Real q = l1[j] / l1[bb];
+                congruence(w, n, base, base + j, base + bb, q);
+                y1[j] = y1[j] - q * y1[bb];
+                y2[j] = y2[j] - q * y2[bb];
+                l0[j] = l0[j] - q * l0[bb];
+                l1[j] = zero;
+                if (statistics != nullptr)
+                {
+                    ++statistics->retractions;
+                }
+            }
+        }
+        // The correction on the band: S(i, j) -= y1[i] l0[j] + y2[i] l1[j], i >= j (y1[i] = 0 from i = H-1).
+        for (int j = 0; j < ny2; ++j)
+        {
+            Real *column = w.at(base + j);
+            const int end = std::min(ny2, j + H + 1);
+            const int split = std::max(j, std::min(end, ny1));
+            for (int i = j; i < split; ++i)
+            {
+                column[i - j] = column[i - j] - (y1[i] * l0[j] + y2[i] * l1[j]);
+            }
+            for (int i = split; i < end; ++i)
+            {
+                column[i - j] = column[i - j] - y2[i] * l1[j];
+            }
+        }
+    }
+};
+
+// --------------------------------------------------------------------------
+// Test matrices
+// --------------------------------------------------------------------------
+
+/// A band with its arrays (zero-padded as SymmetricBand requires).
+struct OwnedBand
+{
+    Index n = 0;
+    int h = 0;
+    std::vector<double> d;
+    std::vector<std::vector<double>> o;
+
+    OwnedBand(Index size, int halfBandwidth)
+        : n(size), h(halfBandwidth), d(static_cast<std::size_t>(size), 0.0),
+          o(static_cast<std::size_t>(halfBandwidth), std::vector<double>(static_cast<std::size_t>(size), 0.0))
+    {
+    }
+
+    template <int H>
+    SymmetricBand<H> view() const
+    {
+        SymmetricBand<H> band;
+        band.n = n;
+        band.d = d.data();
+        for (int k = 0; k < H; ++k)
+        {
+            band.o[static_cast<std::size_t>(k)] = o[static_cast<std::size_t>(k)].data();
+        }
+        return band;
+    }
+
+    void pad()
+    {
+        for (int k = 1; k <= h; ++k)
+        {
+            for (Index i = std::max<Index>(0, n - k); i < n; ++i)
+            {
+                o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)] = 0.0;
+            }
+        }
+    }
+
+    /// The leading m x m block, dense, column-major.
+    std::vector<double> dense(Index m) const
+    {
+        std::vector<double> a(static_cast<std::size_t>(m * m), 0.0);
+        for (Index i = 0; i < m; ++i)
+        {
+            a[static_cast<std::size_t>(i + i * m)] = d[static_cast<std::size_t>(i)];
+            for (int k = 1; k <= h && i + k < m; ++k)
+            {
+                const double v = o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)];
+                a[static_cast<std::size_t>(i + (i + k) * m)] = v;
+                a[static_cast<std::size_t>(i + k + i * m)] = v;
+            }
+        }
+        return a;
+    }
+};
+
+static std::vector<double> eigenvalues(std::vector<double> a, Index size)
+{
+    const int n = static_cast<int>(size);
+    std::vector<double> w(static_cast<std::size_t>(n));
+    if (n == 0)
+    {
+        return w;
+    }
+    int info = 0;
+    int lwork = -1;
+    double query = 0.0;
+    dsyev_("N", "U", &n, a.data(), &n, w.data(), &query, &lwork, &info, 1, 1);
+    lwork = static_cast<int>(query);
+    std::vector<double> work(static_cast<std::size_t>(lwork));
+    dsyev_("N", "U", &n, a.data(), &n, w.data(), work.data(), &lwork, &info, 1, 1);
+    if (info != 0)
+    {
+        std::fprintf(stderr, "dsyev failed: info = %d\n", info);
+        std::exit(2);
+    }
+    return w;
+}
+
+static const char *const kKinds[] = {"normal", "outer", "graded", "ones", "zero diagonal"};
+
+static OwnedBand generated(Index n, int h, int kind, unsigned seed)
+{
+    std::mt19937_64 random(seed);
+    std::normal_distribution<double> normal;
+    OwnedBand t(n, h);
+    for (Index i = 0; i < n; ++i)
+    {
+        const double g = kind == 2 ? std::pow(10.0, -12.0 * static_cast<double>(i) / static_cast<double>(n)) : 1.0;
+        t.d[static_cast<std::size_t>(i)] = kind == 3 ? 1.0 : kind == 4 ? 0.0 : normal(random) * g;
+        for (int k = 1; k <= h; ++k)
+        {
+            double v = kind >= 3 ? 1.0 : normal(random) * g;
+            if (kind == 1 && k == h)
+            {
+                v *= 100.0;
+            }
+            t.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)] = v;
+        }
+    }
+    t.pad();
+    return t;
+}
+
+// --------------------------------------------------------------------------
+// Checks
+// --------------------------------------------------------------------------
+
+static int g_failures = 0;
+
+static double normOf(const std::vector<double> &lambda)
+{
+    return lambda.empty() ? 0.0 : std::max(std::abs(lambda.front()), std::abs(lambda.back()));
+}
+
+/// The eigenvalues below x - tolerance and below x + tolerance.
+static std::pair<Index, Index> allowed(const std::vector<double> &lambda, double x, double tolerance)
+{
+    Index low = 0;
+    Index high = 0;
+    for (const double l : lambda)
+    {
+        low += l < x - tolerance ? 1 : 0;
+        high += l < x + tolerance ? 1 : 0;
+    }
+    return {low, high};
+}
+
+/// The smallest r such that the count c lies between the eigenvalues below x - r and below x + r.
+static double radius(const std::vector<double> &lambda, double x, Index c)
+{
+    const Index below = allowed(lambda, x, 0.0).first;
+    Index equalOrBelow = 0;
+    for (const double l : lambda)
+    {
+        equalOrBelow += l <= x ? 1 : 0;
+    }
+    if (c < below)
+    {
+        return x - lambda[static_cast<std::size_t>(c)];
+    }
+    if (c > equalOrBelow)
+    {
+        return lambda[static_cast<std::size_t>(c - 1)] - x;
+    }
+    return 0.0;
+}
+
+struct SearchResult
+{
+    long shifts = 0;
+    long wrong[3] = {0, 0, 0};  // retraction: double, double-double, quad-double
+    long library[2] = {0, 0};   // library: double, quad-double
+};
+
+template <int H>
+static SearchResult search(int trials)
+{
+    std::mt19937_64 random(static_cast<unsigned>(H * 1000 + 1));
+    std::uniform_int_distribution<int> value(-1, 1);
+    std::uniform_int_distribution<int> size(3, 40);
+    SearchResult result;
+    for (int trial = 0; trial < trials; ++trial)
+    {
+        const Index n = size(random);
+        const bool ones = trial % 10 == 0;
+        OwnedBand t(n, H);
+        for (Index i = 0; i < n; ++i)
+        {
+            t.d[static_cast<std::size_t>(i)] = ones ? 0.0 : value(random);
+            for (int k = 0; k < H; ++k)
+            {
+                t.o[static_cast<std::size_t>(k)][static_cast<std::size_t>(i)] = ones ? 1.0 : value(random);
+            }
+        }
+        t.pad();
+        const SymmetricBand<H> band = t.view<H>();
+        const std::vector<double> lambda = eigenvalues(t.dense(n), n);
+        const double norm = normOf(lambda);
+        const double pivmin = std::max(4.9e-32 * norm, 2.3e-308);
+        for (int xi = -4; xi <= 4; ++xi)
+        {
+            const double x = xi;
+            const auto [low, high] = allowed(lambda, x, 1e-9 * norm);
+            auto outside = [&](Index c) { return c < low || c > high; };
+            result.shifts += 1;
+            result.wrong[0] += outside(RetractionCount<H>::template count<double>(band, x)) ? 1 : 0;
+            result.wrong[1] += outside(RetractionCount<H>::template count<DoubleDouble>(band, DoubleDouble(x))) ? 1 : 0;
+            result.wrong[2] += outside(RetractionCount<H>::template count<QuadDouble>(band, QuadDouble(x))) ? 1 : 0;
+            result.library[0] += outside(BandKernels<H>::template count<double>(band, x, pivmin)) ? 1 : 0;
+            result.library[1] +=
+                outside(BandKernels<H>::template count<QuadDouble>(band, QuadDouble(x), QuadDouble(pivmin))) ? 1 : 0;
+        }
+    }
+    return result;
+}
+
+template <int H>
+static void checkGenerated(Index n, int seeds)
+{
+    double worstRadius = 0.0;
+    long midpoints = 0;
+    long onEigenvalues = 0;
+    for (int kind = 0; kind < 5; ++kind)
+    {
+        for (int seed = 0; seed < (kind >= 3 ? 1 : seeds); ++seed)
+        {
+            const OwnedBand t = generated(n, H, kind, static_cast<unsigned>(H * 100 + kind * 10 + seed));
+            const SymmetricBand<H> band = t.view<H>();
+            const std::vector<double> lambda = eigenvalues(t.dense(n), n);
+            const double norm = normOf(lambda);
+            const double tolerance = 1e-9 * norm;
+            // Midpoints of the wide gaps: exact counts.
+            for (std::size_t i = 0; i + 1 < lambda.size(); ++i)
+            {
+                if (lambda[i + 1] - lambda[i] <= 2 * tolerance)
+                {
+                    continue;
+                }
+                const double x = 0.5 * (lambda[i] + lambda[i + 1]);
+                const Index expected = static_cast<Index>(i + 1);
+                const Index c[3] = {RetractionCount<H>::template count<double>(band, x),
+                                    RetractionCount<H>::template count<DoubleDouble>(band, DoubleDouble(x)),
+                                    RetractionCount<H>::template count<QuadDouble>(band, QuadDouble(x))};
+                ++midpoints;
+                for (int type = 0; type < 3; ++type)
+                {
+                    if (c[type] != expected)
+                    {
+                        ++g_failures;
+                        std::printf("  FAILED: H = %d %s, x = %.17g (midpoint %zu): count %ld (type %d), expected %ld\n",
+                                    H, kKinds[kind], x, i, static_cast<long>(c[type]), type,
+                                    static_cast<long>(expected));
+                    }
+                }
+            }
+            // At eigenvalues of T and of leading submatrices: within the tolerance; the radius of the double counts.
+            std::vector<double> xs(lambda.begin(), lambda.end());
+            std::mt19937_64 random(static_cast<unsigned>(H + kind));
+            for (int s = 0; s < 40; ++s)
+            {
+                const Index m = std::uniform_int_distribution<Index>(1, n - 1)(random);
+                const std::vector<double> sub = eigenvalues(t.dense(m), m);
+                xs.push_back(sub[std::uniform_int_distribution<std::size_t>(0, sub.size() - 1)(random)]);
+            }
+            if (kind >= 3)
+            {
+                xs.insert(xs.end(), {-1.0, 0.0, 1.0});
+            }
+            for (const double x : xs)
+            {
+                const auto [low, high] = allowed(lambda, x, tolerance);
+                const Index c[3] = {RetractionCount<H>::template count<double>(band, x),
+                                    RetractionCount<H>::template count<DoubleDouble>(band, DoubleDouble(x)),
+                                    RetractionCount<H>::template count<QuadDouble>(band, QuadDouble(x))};
+                ++onEigenvalues;
+                for (int type = 0; type < 3; ++type)
+                {
+                    if (c[type] < low || c[type] > high)
+                    {
+                        ++g_failures;
+                        std::printf("  FAILED: H = %d %s, x = %.17g: count %ld (type %d), allowed %ld .. %ld\n", H,
+                                    kKinds[kind], x, static_cast<long>(c[type]), type, static_cast<long>(low),
+                                    static_cast<long>(high));
+                    }
+                }
+                worstRadius = std::max(worstRadius, radius(lambda, x, c[0]) / (0x1p-53 * norm));
+            }
+        }
+    }
+    std::printf("  H = %2d: %6ld midpoints exact, %5ld shifts on eigenvalues; radius of the double counts %.1f u ||T||\n",
+                H, midpoints, onEigenvalues, worstRadius);
+}
+
+// --------------------------------------------------------------------------
+// Timing
+// --------------------------------------------------------------------------
+
+static double g_seconds = 0.3;
+static volatile Index g_sink = 0;
+
+/// Seconds per call of @p work: repeated until g_seconds have passed, the best of 3 such runs.
+template <class Work>
+static double timePerCall(Work &&work)
+{
+    double best = 1e300;
+    for (int run = 0; run < 3; ++run)
+    {
+        const auto start = std::chrono::steady_clock::now();
+        long calls = 0;
+        double elapsed = 0.0;
+        do
+        {
+            work();
+            ++calls;
+            elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        } while (elapsed < g_seconds / 3);
+        best = std::min(best, elapsed / static_cast<double>(calls));
+    }
+    return best;
+}
+
+/// ns per row and shift: retraction and library in double, double-double, quad-double; 2x2 pivots and retractions
+/// per row.
+template <int H>
+static void timeCounts(Index n, int kind, bool doubleOnly)
+{
+    const OwnedBand t = generated(n, H, kind, 4242);
+    const SymmetricBand<H> band = t.view<H>();
+    // Shifts across the spectrum: Gershgorin's radius is at most about the row sums; the spectrum of a normal band
+    // lies within about 2 sqrt(2H + 1) (outer: 200 sqrt 2).
+    const double reach = kind == 1 ? 100.0 * std::sqrt(2.0) * 2.0 : 2.0 * std::sqrt(2.0 * H + 1.0);
+    std::array<double, 8> xs{};
+    for (std::size_t s = 0; s < xs.size(); ++s)
+    {
+        xs[s] = reach * (-0.875 + 0.25 * static_cast<double>(s));
+    }
+    Statistics statistics;
+    for (const double x : xs)
+    {
+        RetractionCount<H>::template count<double>(band, x, &statistics);
+    }
+    const double per = 1e9 / (static_cast<double>(n) * static_cast<double>(xs.size()));
+    auto timeBoth = [&](auto zero) {
+        using Real = decltype(zero);
+        const double retraction = timePerCall([&] {
+            Index sum = 0;
+            for (const double x : xs)
+            {
+                sum += RetractionCount<H>::template count<Real>(band, Real(x));
+            }
+            g_sink = sum;
+        });
+        const double library = timePerCall([&] {
+            Index sum = 0;
+            for (const double x : xs)
+            {
+                sum += BandKernels<H>::template count<Real>(band, Real(x), Real(1e-300));
+            }
+            g_sink = sum;
+        });
+        return std::pair<double, double>{retraction * per, library * per};
+    };
+    const auto [rd, ld] = timeBoth(0.0);
+    std::printf("  H = %2d %-6s n = %7ld: double %7.1f / %7.1f (%.2f)", H, kKinds[kind], static_cast<long>(n), rd, ld,
+                rd / ld);
+    if constexpr (BandKernels<H>::kBatchPays)  // BI2's bisection uses the batched count here
+    {
+        const double batch = timePerCall([&] {
+                                 Index counted[8];
+                                 BandKernels<H>::template countBatch<double, 8>(band, xs.data(), 1e-300, counted);
+                                 g_sink = counted[0];
+                             }) *
+                             per;
+        std::printf(" [library countBatch x8 %.1f (%.2f)]", batch, rd / batch);
+    }
+    if (!doubleOnly)
+    {
+        const auto [rdd, ldd] = timeBoth(DoubleDouble(0.0));
+        const auto [rqd, lqd] = timeBoth(QuadDouble(0.0));
+        std::printf(", dd %7.1f / %7.1f (%.2f), qd %8.1f / %8.1f (%.2f)", rdd, ldd, rdd / ldd, rqd, lqd, rqd / lqd);
+    }
+    const double rows = static_cast<double>(n) * static_cast<double>(xs.size());
+    std::printf("; per row 2x2 %.3f, retractions %.3f\n", static_cast<double>(statistics.twos) / rows,
+                static_cast<double>(statistics.retractions) / rows);
+}
+
+// --------------------------------------------------------------------------
+
+using Heights = std::integer_sequence<int, 2, 3, 4, 6, 8, 12, 16, 24, 32>;
+static std::vector<int> g_heights = {2, 3, 4, 6, 8, 12, 16, 24, 32};
+
+static bool selected(int h) { return std::find(g_heights.begin(), g_heights.end(), h) != g_heights.end(); }
+
+template <int... Hs>
+static void runAll(bool quick, Index large, std::integer_sequence<int, Hs...>)
+{
+    const int scale = quick ? 1 : 4;
+    std::printf("Check 1: the search (integer bands {-1, 0, 1}, n = 3 .. 40, shifts -4 .. 4); wrong counts\n");
+    auto searchOne = [&](auto hc) {
+        constexpr int H = decltype(hc)::value;
+        if (!selected(H))
+        {
+            return;
+        }
+        const int trials = scale * std::max(25, 1500 / (H * H / 4 + 1));
+        const SearchResult r = search<H>(trials);
+        std::printf("  H = %2d: %6ld shifts, retraction %ld / %ld / %ld (double / dd / qd), library %ld / %ld (double / "
+                    "qd)\n",
+                    H, r.shifts, r.wrong[0], r.wrong[1], r.wrong[2], r.library[0], r.library[1]);
+        g_failures += static_cast<int>(r.wrong[0] + r.wrong[1] + r.wrong[2]);
+    };
+    (searchOne(std::integral_constant<int, Hs>{}), ...);
+
+    std::printf("Check 2: generated bands, n = 300\n");
+    auto generatedOne = [&](auto hc) {
+        constexpr int H = decltype(hc)::value;
+        if (selected(H))
+        {
+            checkGenerated<H>(300, quick ? 1 : 2);
+        }
+    };
+    (generatedOne(std::integral_constant<int, Hs>{}), ...);
+    std::printf("%s (%d failures)\n", g_failures == 0 ? "All checks passed" : "CHECKS FAILED", g_failures);
+
+    std::printf("Timing: ns per row and shift, retraction / library (ratio)\n");
+    auto timeOne = [&](auto hc) {
+        constexpr int H = decltype(hc)::value;
+        if (!selected(H))
+        {
+            return;
+        }
+        timeCounts<H>(2000, 0, false);
+        timeCounts<H>(2000, 1, false);
+        if (large > 0)
+        {
+            timeCounts<H>(large, 0, true);
+        }
+    };
+    (timeOne(std::integral_constant<int, Hs>{}), ...);
+}
+
+int main(int argc, char **argv)
+{
+    bool quick = false;
+    Index large = 0;
+    for (int i = 1; i < argc; ++i)
+    {
+        const std::string argument = argv[i];
+        if (argument == "--quick")
+        {
+            quick = true;
+        }
+        else if (argument == "--large" && i + 1 < argc)
+        {
+            large = std::atol(argv[++i]);
+        }
+        else if (argument == "--seconds" && i + 1 < argc)
+        {
+            g_seconds = std::atof(argv[++i]);
+        }
+        else if (argument == "--heights" && i + 1 < argc)
+        {
+            g_heights.clear();
+            for (const char *p = argv[++i]; *p != '\0';)
+            {
+                g_heights.push_back(std::atoi(p));
+                while (*p != '\0' && *p != ',')
+                {
+                    ++p;
+                }
+                if (*p == ',')
+                {
+                    ++p;
+                }
+            }
+        }
+        else
+        {
+            std::fprintf(stderr, "usage: retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,...]\n");
+            return 2;
+        }
+    }
+    if (!DoubleDouble::arithmeticIntact() || !QuadDouble::arithmeticIntact())
+    {
+        std::fprintf(stderr, "double-double or quad-double arithmetic is broken (fast-math or contraction?)\n");
+        return 2;
+    }
+    runAll(quick, large, Heights{});
+    return g_failures == 0 ? 0 : 1;
+}

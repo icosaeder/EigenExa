@@ -1918,6 +1918,238 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         `PentadiagonalKernels`.
       - Unchanged results: the solver's digests (`benchmark_solver
         --digest`, BI2, the five cases of N6b1) the same bits as before.
+      - *Reviewed (Kon): OK, all tests pass. Committed.*
+    - **N6b2c** *(in progress)*: the stage's tests for h > 2. Stopped by a
+      finding that concerns every h, h = 2 included.
+      - Finding: the count is not backward stable for the inertia. The
+        stage's tests (generated bands of `TestBands::direct` for every h
+        of the list) pass except the "zero diagonal" band (all couplings
+        1) at h = 6 (n = 64, 200) and h = 8 (n = 200): eigenvalue errors
+        up to 2.5e11 times the tolerance. Cause: the count at x = -1
+        exactly, in double, is 27 where 29 or 30 is allowed (quad-double
+        29). Probes over integer bands with entries in {-1, 0, 1} (and
+        the ones bands) at integer shifts find wrong counts at every h
+        but 16, in double and in quad-double, the production kernel at
+        h = 2 included (h = 2: 340 of 180000 shifts in double, none in
+        quad-double; h = 4: 208 and 42 of 45000). Random bands at the
+        eigenvalues of single leading submatrices: no error.
+      - Why: the count is Wilkinson's: the signs of the leading principal
+        minors, from an elimination with pairwise exchanges. Each sign is
+        exact for its own nearby matrix, not one symmetric matrix for all
+        of them, so the count is that of no nearby symmetric matrix when
+        several leading minors are (nearly) singular together, as in the
+        ones bands, whose leading blocks of T + I have rank 1. Druinsky,
+        Carlebach, Toledo, "Wilkinson's inertia-revealing factorization
+        and its application to sparse matrices" (NLA&A 2018, arXiv
+        1511.08547) show the same: not backward stable for the inertia,
+        the Givens variant included (n = 2048: 1026 against 1024), the
+        cause the singularity of leading minors. Two repairs of the sign
+        rule (a scaled replacement of zero pivots; a recount at a shifted
+        x on a zero pivot) left h = 2 at 342 and 339 wrong counts: most
+        wrong counts arise without an exact zero pivot.
+      - Decided (Kon, 2026-12-24): no repair of the sign rule, which no
+        search can prove (option (b)); the counts get a symmetric band
+        factorisation (option (a)), Kaufman's retraction algorithm: L.
+        Kaufman, "The retraction algorithm for factoring banded symmetric
+        matrices", NLA&A 14 (2007) 237-254.
+        - A congruence (Bunch-Kaufman's algorithm D, 1x1 and 2x2 pivots,
+          alpha about 1/3, the pivot test's sigma the whole r-th column)
+          with the band restored after each 2x2 pivot by congruences in
+          the planes (j, r-2) (stabilized elementary transformations, from
+          the second row of Z = E^-1 Y^T, the fill outside the band being
+          of rank 1). So the computed D is that of A + E with E
+          symmetric, and Sylvester's law gives inertia(A + E) exactly.
+        - The count: every 2x2 pivot has det < 0 (alpha lambda^2 >
+          |a11| sigma >= |a11 a_rr|, with a margin (1 - alpha) lambda^2),
+          so the count is the negative 1x1 pivots plus the 2x2 pivots; no
+          pivmin, a zero column an exact zero eigenvalue.
+        - At h = 2 no retraction is ever needed (r - p <= 2 keeps the
+          band): Bunch-Kaufman's algorithm D for pentadiagonal matrices.
+        - Cost on paper 1/2 h^2 (1x1 pivots only) to 5/4 h^2 (2x2 pivots
+          only) multiplications per row. The pivot choices depend on the
+          shift, so the batched count (shifts in SIMD lanes) does not
+          carry over as it is.
+        - Accuracy: the paper's losses (Table V) are in solving Ax = b
+          (the factors' growth, as with Bunch-Kaufman); `factorise` and
+          `solve` keep the pivoted LU. What the count depends on is the
+          growth of the reduced matrices (bound 4^(n-1); observed up to
+          about 360 at m = 200, Figure 5), to be measured for h <= 32.
+        - The paper has no backward-error analysis for the inertia: we
+          give one (inertia(D) = inertia(A + E), ||E|| <= c u rho ||A||).
+      - Steps: **R1** a Python prototype in the explicit form (the fill
+        formed and removed), checked in exact rational arithmetic
+        (against an exact inertia) and in double (E = W D W^T - A
+        measured, the count against Weyl's bounds from E, the failing
+        bands of the finding, growth against the pivoted LU's), h = 2 to
+        32; **R2** a C++ probe of the count on the band in double,
+        double-double and quad-double (the paper's formulation: Q from Z,
+        the fill of rank 1 never formed), the probes' search again, the
+        time against the present count for every h; **R3** `count` and
+        `countBatch` in the library (`factorise`, `solve` unchanged; the
+        digests change), then N6b2c's tests (ready in the sandbox, not
+        yet synced).
+      - **R1** *(done)*: `prototype/retraction.py`
+        (`python3 retraction.py exact | ones | random | search | alpha`,
+        `--alpha kaufman | bunch-kaufman`, `--scale` for the search; about
+        15 minutes for all on two cores). The algorithm on a dense copy
+        (the band checked after every step), on float64 and, on arrays of
+        `Fraction`, exactly; with the congruences recorded, W (the inverse
+        of their product) and E = W D W^T - (A - x I) in long double. A
+        port of the library's count (`wilkinson`, the probe's, which
+        agrees with the library) for comparison.
+        - The fill, derived for the prototype: after the 2x2 pivot on p,
+          p+1 with rho = r - p, in the reduced matrix (0 at p + 2) the
+          entries outside the band lie in the columns 0 .. rho-3 and the
+          rows m+1 .. rho+m-2 and are y2[i] z2[j]; column rho-2 holds
+          y2[i] z2[rho-2] in the same rows (its own band entries end at row
+          m-1). The congruences of the planes (j, rho-2) leave no other
+          fill. The lower triangle is updated as y[i] . (Y E^-1)[j], so in
+          the fill's rows (y1 = 0) the fill is the single product y2[i]
+          z2[j] and its residue after the congruence of order u.
+        - Exact arithmetic (h = 2 .. 32, integer bands with entries in
+          {-2 .. 2}, ones bands, 390 integer shifts per h, both alpha):
+          the fill removed exactly, W D W^T = A - x I exactly, the count
+          equal to the exact inertia (an independent dense congruence) in
+          every case; the interchanges of the retraction are exercised
+          (553 of 1515 retractions in a run at h = 4, 6, 8).
+        - The probes' search (integer bands {-1, 0, 1}, n = 3 .. 40, every
+          tenth the zero-diagonal ones band, shifts -4 .. 4; 556200 shifts
+          over h = 2 .. 32, for each alpha): the retraction count never
+          wrong; the library's count wrong 2507 times (h = 2: 386 of
+          216000, h = 3: 1560 of 108000, h = 4: 503, h = 6: 56, h = 8: 2).
+          The failing case of N6b2c (zero diagonal, ones, x = -1): allowed
+          29 .. 30 at h = 6, n = 64; retraction 29, library 27 (h = 8, n =
+          200: 92 .. 96, retraction 92, library 97 in the sandbox, 88 in
+          the VM on Kon's Mac: pivmin follows ||A|| from the platform's
+          eigensolver, and the library's count follows the last bits of
+          pivmin; the retraction count is the same on both).
+        - Generated bands in double (`random`: normal, outer (the h-th
+          diagonal 100 times larger: r - p about h, the most retraction),
+          graded (1 to 1e-12), ones, zero diagonal; n = 64, 200; 24 shifts
+          each in the spectrum, at eigenvalues and at eigenvalues of
+          leading submatrices, the ones bands also at -1, 0, 1): no wrong
+          count, and every count within Weyl's bound from the measured E.
+        - The size of E, worst ||E|| / (u ||A - x I||) over those runs, and
+          the growth (max |entry| of the reduced matrices / max |A - x I|;
+          the library's elimination for comparison, at most about h):
+
+          | h | E, alpha 1/3 | E, alpha 0.6404 | growth 1/3 | growth 0.6404 |
+          |---|---|---|---|---|
+          | 2 | 3.7 | 6.0 | 9.1 | 6.7 |
+          | 3 | 12.8 | 7.1 | 12.4 | 9.2 |
+          | 4 | 14.0 | 10.5 | 19.8 | 10.0 |
+          | 6 | 19.5 | 15.9 | 161.9 | 10.3 |
+          | 8 | 46.2 | 18.9 | 55.0 | 40.2 |
+          | 12 | 84.0 | 275.8 | 806.5 | 74.0 |
+          | 16 | 225.6 | 68.4 | 130.8 | 47.8 |
+          | 24 | 992.8 | 201.0 | 222.6 | 148.2 |
+          | 32 | 3702.3 | 1013.5 | 205.0 | 101.4 |
+
+          From h = 16 on the largest values come from the outer bands; on
+          the normal bands E is at most 74 (1/3) and 182 (0.6404) at h = 32.
+        - What E follows: || |W| |D| |W^T| || (h = 32, outer, alpha 1/3:
+          E 2095 u, || |W||D||W^T| || 3637 ||A||, max |W| 210; for the
+          other cases E / || |W||D||W^T| || between 0.2 and 1.1), not the
+          retraction (|c| <= 1): the multipliers of 1x1 pivots chosen by
+          step 4 (lambda / |a11|, unbounded; up to 54 measured) and of the
+          2x2 pivots (up to 24). This is the growth of the factors the
+          paper mentions (as Bunch-Kaufman's, Ashcraft, Grimes, Lewis): it
+          matters for the count too, not only for solves, because the
+          backward error of the congruence is of order u |W| |D| |W^T|.
+        - alpha: Bunch-Kaufman's 0.6404 gives less growth than Kaufman's
+          1/3 at most h (the alpha study: worst growth over 24 shifts at n
+          = 200 at most 10.8 for 0.6404 on normal and outer bands, against
+          up to 113 for 1/3), at the price of more 2x2 pivots (1.5 times)
+          and a weaker worst-case bound (per 2x2 step with retraction 4 +
+          8 / (1 - alpha) = 26 instead of 16).
+        - What follows for BI2: at h <= 8 ||E|| <= 46 u ||A - x I|| (19 u
+          with 0.6404), and the count is that of A + E, never wrong beyond
+          it; at h >= 12 up to
+          1000 u (0.6404) on bands with a dominant outer diagonal. The
+          double-double and quad-double counts lose about 10 of 106 and
+          212 bits there, which leaves `kIsolationLimit` (2^-88) safe; the
+          double counts of bisection would place brackets to about 1e-13
+          ||B|| on such bands. Whether that harms BI2's results (the
+          grouping gap is 64 eps ||B||, eigenvalues are then refined by
+          inverse iteration) is for R2 and R3 to measure.
+        - Open for Kon: alpha (0.6404 proposed); how to treat large h if
+          R3's tests show losses (accept, finish the double bisection with
+          double-double counts, or drop large h in N6c).
+        - *Reviewed (Kon): OK. Decided: alpha = 0.6404 (Bunch-Kaufman's),
+          for its smaller growth; large h decided on R3's results.*
+      - **R2** *(done; for Kon's review)*:
+        `prototype/bench/retraction_count.cpp`, `RetractionCount<H>::count`
+        on `SymmetricBand<H>` in double, double-double and quad-double
+        (build and run in its header; `-DRETRACTION_CHECKS` checks every
+        interchange of the retraction against the band).
+        - The count: the reduced matrix's lower band column by column in a
+          ring of the columns p .. p + 2H, loaded from T as they enter (no
+          pivmin: a zero column is an exact zero eigenvalue). A 2x2 pivot
+          in the paper's reverse formulation: the row and column r of B
+          become those of the old row p+1 (the interchange), L = Y E^-1,
+          the congruences of the retraction (from L's second column, as R1)
+          on B, Y and L, B staying in the band (every interchange stays in
+          the band of both rows, checked), then the rank-2 correction on
+          the band only (one term in the rows from H-1 on, where y1 is
+          zero). The fill is never formed. Not done: the paper's split of
+          the correction into regions.
+        - Found and fixed (here and in R1): the test alpha lambda^2 > |a11|
+          sigma underflows for tiny lambda. In the search, quad-double, H
+          = 2: a rounding residue lambda = 1.5e-263 over a11 = 0 (an exact
+          zero eigenvalue in exact arithmetic), alpha lambda^2 = 0, a 1x1
+          pivot on 0, NaN, a count of 9 for 12 .. 13. Now: a11 = 0 with
+          lambda != 0 is a 2x2 pivot, and the test is |a11| / lambda <
+          alpha (lambda / sigma) (sigma >= lambda).
+        - Checks (GCC 13, the sandbox; all pass): the search (as R1's,
+          integer shifts -4 .. 4; 68508 shifts over H = 2 .. 32) never
+          wrong in double, double-double or quad-double; the library wrong
+          373 times in double and 25 in quad-double (H = 2: 50 and 0, H =
+          3: 269 and 1, H = 4: 50 and 16, H = 6: 4 and 7, H = 16: 0 and 1).
+          Generated bands (normal, outer, graded, ones, zero diagonal; n =
+          300): every count at the midpoints of the gaps wider than 1e-9
+          ||T|| exact in the three types (about 2170 per H); at the
+          eigenvalues and at eigenvalues of leading submatrices (2726 per
+          H) within 1e-9 ||T||; the double counts' radius (the distance
+          from x within which eigenvalues must be moved to explain the
+          count) at most 29 u ||T||.
+        - Time (ns per row and shift, 8 shifts across the spectrum, n =
+          2000; GCC 13 -O3 -march=native, the sandbox, a few tens of per
+          cent noise), retraction / library:
+
+          | H | double normal | double outer | dd normal | qd normal |
+          |---|---|---|---|---|
+          | 2 | 24.6 / 20.0 | 23.5 / 16.8 | 144 / 186 | 1910 / 2216 |
+          | 3 | 25.7 / 40.7 | 29.5 / 36.9 | 157 / 227 | 2697 / 3570 |
+          | 4 | 39.8 / 62.4 | 30.3 / 53.1 | 302 / 326 | 3634 / 5736 |
+          | 6 | 59.5 / 90.2 | 80.3 / 84.3 | 377 / 505 | 7108 / 12953 |
+          | 8 | 47.8 / 155.0 | 58.3 / 141.9 | 392 / 686 | 8653 / 17406 |
+          | 12 | 113.9 / 249.6 | 155.3 / 233.0 | 731 / 1472 | 17794 / 40290 |
+          | 16 | 161.4 / 254.6 | 232.5 / 227.4 | 1034 / 2273 | 28181 / 67351 |
+          | 24 | 340.1 / 559.4 | 550.8 / 507.9 | 2389 / 5427 | 68440 / 180506 |
+          | 32 | 302.4 / 562.7 | 895.6 / 747.1 | 2262 / 5532 | 86489 / 238405 |
+
+          n = 200000 (double, normal) the same ratios (H = 2: 21.3 / 17.0,
+          H = 8: 68.8 / 177.7, H = 32: 307.7 / 594.4). Per row 0.12 to 0.17
+          2x2 pivots; retractions per row 0 (H = 2) to 1.2 (normal, H = 32)
+          and 3.7 (outer, H = 32).
+        - So the retraction count costs less than the library's single
+          count from H = 3 on (0.3 to 0.7 of it on normal bands; on the
+          outer bands, where retractions are many, 0.4 to 1.0 up to H = 8
+          and 0.7 to 1.2 from H = 12 on), in all three types; more at H = 2
+          in double (1.2 to 1.4).
+        - But BI2's bisection uses the library's batched count where it
+          pays (H <= 4): countBatch x8 is 6.5 ns per row and shift at H =
+          2 (normal, GCC), 3.8 times faster than the retraction count (H =
+          3: 2.3 to 3.3, H = 4: 1.6 to 2.3). The retraction count has no
+          batched form: its pivot choices (1x1 or 2x2, r, the
+          interchanges) depend on the shift, so the shifts of a batch walk
+          the rows at different speeds. At h = 2, the default, the double
+          bisection's counts would become about 3.8 times dearer unless
+          the retraction count gets a batched form (interleaved lanes, each
+          at its own row) or is specialised for H = 2 (Bunch-Kaufman's
+          algorithm D on a pentadiagonal matrix, which never retracts).
+          With clang (the sandbox) the library's batch at H = 2 gains less
+          (12.1 against the retraction's 17.1).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
