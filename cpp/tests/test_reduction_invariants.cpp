@@ -39,26 +39,25 @@
  * Gram matrix; the inputs stay.
  *
  * Tolerances (P5), in units of max(n, 32) eps, since the measures grow with
- * n: 10 times the worst value measured (Claude's sandbox, Netlib LAPACK; 1,
- * 2, 4 processes, n = 2 .. 400; before C12, without the failing matrices),
- * rounded up,
- * except for the first:
+ * n: 10 times the worst value measured, rounded up. "Before C12": Claude's
+ * sandbox, Netlib LAPACK, 1, 2, 4 processes, n = 2 .. 400, without the
+ * failing matrices; "N6b3a": the same sandbox, 1, 2, 4 processes and 6
+ * processes of 2 threads, the default run (n = 1 .. 200), all matrices:
  *
- *     measure                         worst measured           tolerance
- *     ||A Q - Q T||_F / ||A||_F       0.16 (rank 5, n = 130)   10
- *     ||Q^T Q - I||_F                 1.13 (rank 1, n = 7)     12
- *     trace                           0.41 (all scales)        5
- *     Frobenius norm                  0.18 (all scales)        2
- *     eigenvalues of T                0.56 (cluster 1e-06)     6
- *     back-transformation alone       0.09 (n = 7)             1
+ *     measure                     before C12            N6b3a                     tolerance
+ *     ||A Q - Q T||_F / ||A||_F   0.16 (rank 5)         0.46 (all ones, n = 130)  5
+ *     ||Q^T Q - I||_F             1.13 (rank 1, n = 7)  1.44 (all ones, n = 200)  12
+ *     trace                       0.41 (all scales)     0.56 (all ones, n = 130)  5
+ *     Frobenius norm              0.18 (all scales)     0.19 (all scales, n = 65) 2
+ *     eigenvalues of T            0.56 (cluster 1e-06)  0.53 (cluster 1e-06)      6
+ *     back-transformation alone   0.09 (n = 7)          -                         1
  *
- * ||A Q - Q T||: on Kon's macOS (4 processes, blocks 4/16) min(i, j) + 1 at
- * n = 63 reaches 4.4 (6.2e-14, worst in column 49), 30 times any other
- * matrix on either machine, which may be a mild case of the nearly
- * dependent pairs. The tolerance is 10, not 10 times 4.4: that would let
- * the flaw at A0.1c's size (cluster 1e-14, n = 65: 46) pass unmarked. To be
- * tightened again if the fix of the dependent pairs brings min(i, j) + 1
- * down (to be measured again after N6b3a's Householder reflectors).
+ * The first tolerance was 10 until N6b3a: on Kon's macOS (4 processes,
+ * blocks 4/16) min(i, j) + 1 at n = 63 reached 4.4, a mild case of the
+ * reduction's nearly dependent pairs; with N6b3a's Householder reflectors
+ * it is below 0.1 there. The all-ones matrix (not in the first
+ * measurement) is the worst of three measures now; the tolerances of
+ * ||Q^T Q - I|| and the trace stay, 8 and 9 times its values.
  *
  * Runs, both grid orders: default n = 1, 2, 3, 7, 63, 64, 65, 130, 200,
  * rank 0 prints the worst values per matrix; "--n N": only that size, grid
@@ -104,7 +103,7 @@ private:
     static constexpr double kEps = std::numeric_limits<double>::epsilon();
     static constexpr Index kHalfBandwidth = 2;
     // Tolerances in units of max(n, kFloorRows) eps (see the file comment).
-    static constexpr double kSimilarityTolerance = 10.0;    ///< ||A Q - Q T||_F / ||A||_F
+    static constexpr double kSimilarityTolerance = 5.0;     ///< ||A Q - Q T||_F / ||A||_F
     static constexpr double kOrthogonalityTolerance = 12.0; ///< ||Q^T Q - I||_F
     static constexpr double kTraceTolerance = 5.0;          ///< |trace T - trace A| / ||A||_F
     static constexpr double kNormTolerance = 2.0;           ///< |||T||_F - ||A||_F| / ||A||_F

@@ -2340,7 +2340,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         0.8 % now): accepted for now, counted in the memory estimate,
         revisited in N6c if h >= 16 wins.
       - The statistic `dependentPairs` becomes `dependentColumns`.
-    - **N6b3a** *(done; for Kon's review)*: the pair's reflectors by
+    - **N6b3a** *(done)*: the pair's reflectors by
       Householder column by column.
       - `src/PentadiagonalReduction.cpp/.hpp`, `computeReflectors`: the
         second column (global `column`, pivot row L - 1) first: the squared
@@ -2378,6 +2378,19 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         01cb8a23a38cd139 / 1e1e1878a5e2d086, cluster_1e-14
         99c7882c87a12613 / 6535fb5b33f7b3c8; 900 double 03049ceff995efd0 /
         a21791b9782fe30c.
+      - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
+        Committed.* On Kon's macOS (4 processes) min(i, j) + 1 now at most
+        1.21e-15 (below 0.1 units of max(n, 32) eps; 4.4 before, the case
+        that held the first tolerance at 10).
+      - **N6b3a2** *(done; for Kon's review)*: the tolerance of ||AQ - QT||
+        in `test_reduction_invariants` from 10 to 5 units of max(n, 32) eps
+        (P5: 10 times the worst measured, 0.46, the all-ones matrix at
+        n = 130 on two processes; every other matrix at most 0.14). Measured
+        in the sandbox on 1, 2, 4 processes and 6 processes of 2 threads,
+        all matrices, n = 1 .. 200; the worst values of the other measures
+        (all ones: ||Q^T Q - I|| 1.44, trace 0.56; norm 0.19, eigenvalues of
+        T 0.53) leave their tolerances (12, 5, 2, 6) as they are. The file
+        comment's table now has both measurements.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
