@@ -779,11 +779,11 @@ public:
         {
             std::printf("# accuracy over all sizes: largest error in eps * sum|x|, share of correctly rounded "
                         "elements, whether all processes got the same bits\n");
-            for (std::size_t k = 0; k < o.algorithms.size(); ++k)
+            for (std::size_t k = 0, algorithms = o.algorithms.size(); k < algorithms; ++k)
             {
                 double error = 0.0, rounded = 0.0, elements = 0.0;
                 bool identical = true;
-                for (std::size_t s = 0; s < o.sizes.size(); ++s)
+                for (std::size_t s = 0, sizes = o.sizes.size(); s < sizes; ++s)
                 {
                     const Measurement &m = all[s][k];
                     error = std::max(error, m.error);
@@ -794,9 +794,9 @@ public:
                 std::printf("# %13s  error %6.3f  correctly rounded %6.2f%%  identical %s\n", nameOf(o.algorithms[k]),
                             error, 100.0 * rounded / elements, identical ? "yes" : "no");
             }
-            for (std::size_t s = 0; s < o.sizes.size(); ++s)
+            for (std::size_t s = 0, sizes = o.sizes.size(); s < sizes; ++s)
             {
-                for (std::size_t k = 0; k < o.algorithms.size(); ++k)
+                for (std::size_t k = 0, algorithms = o.algorithms.size(); k < algorithms; ++k)
                 {
                     const Measurement &m = all[s][k];
                     const Algorithm a = o.algorithms[k];

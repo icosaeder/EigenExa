@@ -319,7 +319,7 @@ public:
             for (int k = 1; k <= band.h; ++k)
             {
                 bool across = false;
-                for (Index i = j; i < std::min(j + k, n - 1); ++i)
+                for (Index i = j, end = std::min(j + k, n - 1); i < end; ++i)
                 {
                     across = across || cut[static_cast<std::size_t>(i)];
                 }
@@ -644,10 +644,10 @@ public:
             const double length = DoubleDouble::sqrt(squares).toDouble();
             residual = std::max(residual, normF > 0.0 ? length / normF : length);
         }
-        for (std::size_t a = 0; a < columns.size(); ++a)
+        for (std::size_t a = 0, end = columns.size(); a < end; ++a)
         {
             const double *za = &z[columns[a] * ldz];
-            for (std::size_t b = a; b < columns.size(); ++b)
+            for (std::size_t b = a; b < end; ++b)
             {
                 const double *zb = &z[columns[b] * ldz];
                 DoubleDouble dot(0.0);
@@ -714,9 +714,9 @@ public:
         result.digestZ = Digest::ofDistributedMatrix(local.data(), layout.ld(), layout, grid.comm());
         // Every entry from its one process; a NaN left in Z stays NaN in the sum.
         result.z.assign(static_cast<std::size_t>(n * n), 0.0);
-        for (Index c = 0; c < layout.localCols(); ++c)
+        for (Index c = 0, cols = layout.localCols(); c < cols; ++c)
         {
-            for (Index r = 0; r < layout.localRows(); ++r)
+            for (Index r = 0, rows = layout.localRows(); r < rows; ++r)
             {
                 result.z[static_cast<std::size_t>(layout.globalRow(r) + layout.globalCol(c) * n)] =
                     local[static_cast<std::size_t>(r + c * layout.ld())];
@@ -812,7 +812,11 @@ public:
             int differ = 0;
             for (const Run &run : stage.m_runs)
             {
-                for (Index p = run.first; run.size() > 1 && p < run.end; ++p)
+                if (run.size() <= 1)
+                {
+                    continue;
+                }
+                for (Index p = run.first; p < run.end; ++p)
                 {
                     CountMemo fresh;
                     const Isolation a = stage.isolate(p, shared, withShared);
@@ -967,7 +971,7 @@ public:
         bool valid = roundStarts.front() == 0 && roundStarts.back() == static_cast<Index>(items.size());
         bool bounded = true, balanced = true;
         std::vector<Index> itemsOfProcess(static_cast<std::size_t>(processes), 0);
-        for (std::size_t r = 0; r + 1 < roundStarts.size(); ++r)
+        for (std::size_t r = 0, end = roundStarts.size(); r + 1 < end; ++r)
         {
             std::vector<double> load(static_cast<std::size_t>(processes), 0.0);
             std::vector<Index> held(static_cast<std::size_t>(processes), 0);
@@ -1129,7 +1133,7 @@ public:
     {
         lower = points;
         upper.resize(points.size());
-        for (std::size_t i = 0; i < points.size(); ++i)
+        for (std::size_t i = 0, end = points.size(); i < end; ++i)
         {
             upper[i] = points[i] + width;
         }

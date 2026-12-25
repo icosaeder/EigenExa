@@ -158,7 +158,7 @@ private:
             }
         }
 #ifdef RETRACTION_CHECKS
-        for (Index k = last + 1; k <= std::min(n - 1, b + H); ++k)
+        for (Index k = last + 1, end = std::min(n - 1, b + H); k <= end; ++k)
         {
             if (!(w.entry(b, k) == Real(0.0)))
             {
@@ -229,7 +229,7 @@ public:
                 else if (magnitude(a11) < alpha * lambda)
                 {
                     Real sigma = zero;  // column r, its diagonal included (sigma >= lambda)
-                    for (Index i = std::max(p, r - H); i <= std::min(n - 1, r + H); ++i)
+                    for (Index i = std::max(p, r - H), last = std::min(n - 1, r + H); i <= last; ++i)
                     {
                         const Real v = magnitude(w.entry(i, r));
                         sigma = v > sigma ? v : sigma;
@@ -843,7 +843,7 @@ static void checkGenerated(Index n, int seeds)
             const double norm = normOf(lambda);
             const double tolerance = 1e-9 * norm;
             // Midpoints of the wide gaps: exact counts.
-            for (std::size_t i = 0; i + 1 < lambda.size(); ++i)
+            for (std::size_t i = 0, end = lambda.size(); i + 1 < end; ++i)
             {
                 if (lambda[i + 1] - lambda[i] <= 2 * tolerance)
                 {
@@ -953,7 +953,7 @@ static void timeCounts(Index n, int kind, bool doubleOnly)
     // lies within about 2 sqrt(2H + 1) (outer: 200 sqrt 2).
     const double reach = kind == 1 ? 100.0 * std::sqrt(2.0) * 2.0 : 2.0 * std::sqrt(2.0 * H + 1.0);
     std::array<double, 8> xs{};
-    for (std::size_t s = 0; s < xs.size(); ++s)
+    for (std::size_t s = 0, end = xs.size(); s < end; ++s)
     {
         xs[s] = reach * (-0.875 + 0.25 * static_cast<double>(s));
     }

@@ -88,7 +88,7 @@ TestBands::Band TestBands::withUnitCouplings(const std::string &name, const std:
 TestBands::Band TestBands::sawtooth(Index m, Index k)
 {
     std::vector<double> d(static_cast<std::size_t>(2 * m * k + 1));
-    for (std::size_t i = 0; i < d.size(); ++i)
+    for (std::size_t i = 0, end = d.size(); i < end; ++i)
     {
         d[i] = static_cast<double>(m - std::abs(static_cast<Index>(i) % (2 * m) - m));
     }

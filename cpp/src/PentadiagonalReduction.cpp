@@ -74,7 +74,7 @@ void PentadiagonalReduction::initialise(double *a, Index lda, double *d, double 
     std::fill(e, e + m_n, 0.0);
     std::fill(e + lde, e + lde + m_n, 0.0);
 
-    for (Index g = m_layout.firstOwnDiagonal(0); g >= 0 && g < m_n; g += m_layout.diagonalPeriod())
+    for (Index g = m_layout.firstOwnDiagonal(0), step = m_layout.diagonalPeriod(); g >= 0 && g < m_n; g += step)
     {
         d[g] = a[m_layout.localRow(g) + m_layout.localCol(g) * lda];
     }
@@ -82,7 +82,7 @@ void PentadiagonalReduction::initialise(double *a, Index lda, double *d, double 
     // The strictly lower triangle: in local column j (global g), the local
     // rows of the global rows g + 1, ... (not the padding rows below the
     // local rows, which the reference zeroes too and nothing reads; D31).
-    for (Index j = 0; j < m_layout.localCols(); ++j)
+    for (Index j = 0, cols = m_layout.localCols(); j < cols; ++j)
     {
         double *column = &a[j * lda];
         std::fill(column + m_layout.localRowCount(m_layout.globalCol(j) + 1), column + m_layout.localRows(), 0.0);
@@ -92,7 +92,7 @@ void PentadiagonalReduction::initialise(double *a, Index lda, double *d, double 
 void PentadiagonalReduction::loadPanel(double *a, Index lda, Index base, Index width)
 {
     const Index rows = m_layout.localRowCount(base + width);
-    for (Index j = m_layout.localColCount(base); j < m_layout.localColCount(base + width); ++j)
+    for (Index j = m_layout.localColCount(base), end = m_layout.localColCount(base + width); j < end; ++j)
     {
         const double *column = &a[j * lda];
         std::copy(column, column + rows,
@@ -100,7 +100,8 @@ void PentadiagonalReduction::loadPanel(double *a, Index lda, Index base, Index w
     }
 
     // The diagonal of the columns left of the panel's last one.
-    for (Index g = m_layout.firstOwnDiagonal(0); g >= 0 && g < base + width - 1; g += m_layout.diagonalPeriod())
+    for (Index g = m_layout.firstOwnDiagonal(0), step = m_layout.diagonalPeriod(); g >= 0 && g < base + width - 1;
+         g += step)
     {
         double &element = a[m_layout.localRow(g) + m_layout.localCol(g) * lda];
         m_diagonal[static_cast<std::size_t>(m_layout.localCol(g))] = element;
@@ -120,14 +121,14 @@ void PentadiagonalReduction::loadPanel(double *a, Index lda, Index base, Index w
 
 void PentadiagonalReduction::storePanel(double *a, Index lda, Index base, Index width) const
 {
-    for (Index j = m_layout.localColCount(base); j < m_layout.localColCount(base + width); ++j)
+    for (Index j = m_layout.localColCount(base), end = m_layout.localColCount(base + width); j < end; ++j)
     {
         const Index g = m_layout.globalCol(j);
         const double *column = &m_panel[static_cast<std::size_t>((g - base) * m_ldPanel)];
         std::copy(column, column + m_layout.localRowCount(g + 1), &a[j * lda]);
     }
 
-    for (Index g = m_layout.firstOwnDiagonal(0); g >= 0 && g < base; g += m_layout.diagonalPeriod())
+    for (Index g = m_layout.firstOwnDiagonal(0), step = m_layout.diagonalPeriod(); g >= 0 && g < base; g += step)
     {
         const Index localCol = m_layout.localCol(g);
         a[m_layout.localRow(g) + localCol * lda] = m_diagonal[static_cast<std::size_t>(localCol)];
@@ -162,7 +163,7 @@ void PentadiagonalReduction::finalise(double *a, Index lda, double *d, double *e
         }
     }
 
-    for (Index g = m_layout.firstOwnDiagonal(0); g >= 0 && g < m_n; g += m_layout.diagonalPeriod())
+    for (Index g = m_layout.firstOwnDiagonal(0), step = m_layout.diagonalPeriod(); g >= 0 && g < m_n; g += step)
     {
         std::swap(d[g], a[m_layout.localRow(g) + m_layout.localCol(g) * lda]);
     }
@@ -521,7 +522,7 @@ void PentadiagonalReduction::multiplyMatrix(const double *a, Index lda, Index ba
     m_timer.lap(m_timings.communication);
     const double *uy0 = &m_uy[static_cast<std::size_t>(slot * m_ldv)];
     const double *uy1 = &uy0[m_ldv];
-    for (Index g = m_layout.firstOwnDiagonal(0); g >= 0 && g < L; g += m_layout.diagonalPeriod())
+    for (Index g = m_layout.firstOwnDiagonal(0), step = m_layout.diagonalPeriod(); g >= 0 && g < L; g += step)
     {
         const Index row = m_layout.localRow(g);
         const Index col = m_layout.localCol(g);
@@ -911,7 +912,7 @@ void PentadiagonalReduction::reduce(double *a, Index lda, double *d, double *e, 
     // C12: max |a_ij| over the upper triangle (what the reduction reads), for the threshold below which a
     // vector counts as zero.
     double largest = 0.0;
-    for (Index j = 0; j < m_layout.localCols(); ++j)
+    for (Index j = 0, cols = m_layout.localCols(); j < cols; ++j)
     {
         const double *column = &a[j * lda];
         const Index rows = m_layout.localRowCount(m_layout.globalCol(j) + 1);

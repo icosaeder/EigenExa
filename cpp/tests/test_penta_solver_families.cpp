@@ -166,10 +166,10 @@ private:
         }
         return {name, lambda, [f](const ProcessGrid &, const LocalLayout &layout, Index ld) {
                     std::vector<double> a(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
-                    for (Index jl = 0; jl < layout.localCols(); ++jl)
+                    for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
                     {
                         const Index j = layout.globalCol(jl);
-                        for (Index il = 0; il < layout.localRows(); ++il)
+                        for (Index il = 0, rows = layout.localRows(); il < rows; ++il)
                         {
                             const Index i = layout.globalRow(il);
                             a[static_cast<std::size_t>(il + jl * ld)] = f(std::min(i, j), std::max(i, j));

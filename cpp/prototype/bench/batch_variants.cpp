@@ -1089,7 +1089,7 @@ int main(int argc, char **argv)
             {
                 std::vector<Index> &out = v == 0 ? reference : counts;
                 const auto start = std::chrono::steady_clock::now();
-                for (std::size_t s = 0; s < shifts.size(); s += static_cast<std::size_t>(kWidths[w]))
+                for (std::size_t s = 0, end = shifts.size(); s < end; s += static_cast<std::size_t>(kWidths[w]))
                 {
                     variants[v].kernel[w](band, &shifts[s], pivmin, &out[s]);
                 }
@@ -1097,7 +1097,7 @@ int main(int argc, char **argv)
                                       .count() /
                                   (static_cast<double>(n) * static_cast<double>(shifts.size()));
                 fastest[v][w] = std::min(fastest[v][w], ns);
-                for (std::size_t s = 0; v > 0 && s < shifts.size(); ++s)
+                for (std::size_t s = 0, end = shifts.size(); v > 0 && s < end; ++s)
                 {
                     differ += counts[s] != reference[s] ? 1 : 0;
                 }

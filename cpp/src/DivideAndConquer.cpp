@@ -69,14 +69,14 @@ DivideAndConquer::DivideAndConquer(const ProcessGrid &grid, Index n, Index ldz, 
     while (m_subproblemEnds.back() > 1)
     {
         std::vector<Index> halves(2 * m_subproblemEnds.size());
-        for (std::size_t j = 0; j < m_subproblemEnds.size(); ++j)
+        for (std::size_t j = 0, end = m_subproblemEnds.size(); j < end; ++j)
         {
             halves[2 * j] = m_subproblemEnds[j] / 2;
             halves[2 * j + 1] = (m_subproblemEnds[j] + 1) / 2;
         }
         m_subproblemEnds = std::move(halves);
     }
-    for (std::size_t j = 1; j < m_subproblemEnds.size(); ++j)
+    for (std::size_t j = 1, end = m_subproblemEnds.size(); j < end; ++j)
     {
         m_subproblemEnds[j] += m_subproblemEnds[j - 1];
     }
@@ -116,7 +116,7 @@ Lapack::Int DivideAndConquer::splitCoupling(const double *e, Index lde, Index bo
     double c[4] = {0.0, 0.0, 0.0, 0.0};
     for (Index j = 1; j <= hbw; ++j)
     {
-        for (Index k = 1; k <= std::min(j, m_n - boundary); ++k)
+        for (Index k = 1, last = std::min(j, m_n - boundary); k <= last; ++k)
         {
             c[(hbw + k - j - 1) + (k - 1) * hbw] = e[(boundary - j + k - 1) + (j - 1) * lde];
         }
@@ -1273,7 +1273,7 @@ std::string DivideAndConquer::DeflationStatistics::describe() const
     std::array<Index, kHalfBandwidth> kept{};
     double work = 0.0;
     double workUndeflated = 0.0;
-    for (std::size_t l = 0; l < levels.size(); ++l)
+    for (std::size_t l = 0, end = levels.size(); l < end; ++l)
     {
         const Level &level = levels[l];
         char text[160];

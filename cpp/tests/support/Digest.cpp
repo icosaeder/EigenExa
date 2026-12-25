@@ -49,9 +49,9 @@ std::uint64_t Digest::ofEntry(Index row, Index column, double value)
 std::uint64_t Digest::ofDistributedMatrix(const double *a, Index ld, const LocalLayout &layout, MPI_Comm comm)
 {
     std::uint64_t sum = 0;
-    for (Index c = 0; c < layout.localCols(); ++c)
+    for (Index c = 0, cols = layout.localCols(); c < cols; ++c)
     {
-        for (Index r = 0; r < layout.localRows(); ++r)
+        for (Index r = 0, rows = layout.localRows(); r < rows; ++r)
         {
             sum += ofEntry(layout.globalRow(r), layout.globalCol(c), a[r + c * ld]);
         }

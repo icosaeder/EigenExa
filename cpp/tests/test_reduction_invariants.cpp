@@ -163,10 +163,10 @@ private:
     {
         return {name, {}, [f](const ProcessGrid &, const LocalLayout &layout, Index ld) {
                     std::vector<double> a(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
-                    for (Index jl = 0; jl < layout.localCols(); ++jl)
+                    for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
                     {
                         const Index j = layout.globalCol(jl);
-                        for (Index il = 0; il < layout.localRows(); ++il)
+                        for (Index il = 0, rows = layout.localRows(); il < rows; ++il)
                         {
                             const Index i = layout.globalRow(il);
                             a[static_cast<std::size_t>(il + jl * ld)] = f(std::min(i, j), std::max(i, j));
@@ -215,10 +215,10 @@ private:
     {
         const Index n = layout.n();
         std::vector<double> full(static_cast<std::size_t>(n * n), 0.0);
-        for (Index jl = 0; jl < layout.localCols(); ++jl)
+        for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
         {
             const Index j = layout.globalCol(jl);
-            for (Index il = 0; il < layout.localRows(); ++il)
+            for (Index il = 0, rows = layout.localRows(); il < rows; ++il)
             {
                 full[static_cast<std::size_t>(layout.globalRow(il) + j * n)] =
                     local[static_cast<std::size_t>(il + jl * ld)];
@@ -294,7 +294,7 @@ private:
 
         // Q = Q I by the back-transformation.
         std::vector<double> q(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
-        for (Index jl = 0; jl < layout.localCols(); ++jl)
+        for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
         {
             const Index j = layout.globalCol(jl);
             if (j % grid.rows() == grid.myRow())
@@ -322,7 +322,8 @@ private:
             for (Index i = 0; i < n; ++i)
             {
                 double qt = 0.0;
-                for (Index k = std::max<Index>(0, j - kHalfBandwidth); k <= std::min(n - 1, j + kHalfBandwidth); ++k)
+                for (Index k = std::max<Index>(0, j - kHalfBandwidth), last = std::min(n - 1, j + kHalfBandwidth);
+                     k <= last; ++k)
                 {
                     qt += fullQ[static_cast<std::size_t>(i + k * n)] * t[static_cast<std::size_t>(k + j * n)];
                 }
@@ -438,9 +439,9 @@ private:
             return i + kHalfBandwidth <= j ? TestMatrix::element(kReflectorSeed, i, j) : 0.0;
         };
         std::vector<double> a(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
-        for (Index jl = 0; jl < layout.localCols(); ++jl)
+        for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
         {
-            for (Index il = 0; il < layout.localRows(); ++il)
+            for (Index il = 0, rows = layout.localRows(); il < rows; ++il)
             {
                 a[static_cast<std::size_t>(il + jl * ld)] = entry(layout.globalRow(il), layout.globalCol(jl));
             }
@@ -459,7 +460,7 @@ private:
             scalar[static_cast<std::size_t>(i)] = -2.0 / squares;
         }
         std::vector<double> q(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
-        for (Index jl = 0; jl < layout.localCols(); ++jl)
+        for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
         {
             const Index j = layout.globalCol(jl);
             if (j % grid.rows() == grid.myRow())
@@ -498,7 +499,7 @@ private:
             }
         }
         double difference = 0.0;
-        for (std::size_t k = 0; k < z.size(); ++k)
+        for (std::size_t k = 0, end = z.size(); k < end; ++k)
         {
             difference = std::max(difference, std::abs(fullQ[k] - z[k]));
         }

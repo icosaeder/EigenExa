@@ -464,7 +464,7 @@ double Verification::sampledResidual(const ProcessGrid &grid, Index n, const dou
         x[static_cast<std::size_t>(k)] *= w[k % n];
     }
     std::vector<double> r = multiply(grid, n, z, ldz, false, x, samples);
-    for (std::size_t k = 0; k < r.size(); ++k)
+    for (std::size_t k = 0, end = r.size(); k < end; ++k)
     {
         r[k] = az[k] - r[k];
     }
@@ -484,7 +484,7 @@ double Verification::sampledOrthogonalityError(const ProcessGrid &grid, Index n,
     // (Z^T Z - I) X = Z^T (Z X) - X.
     const std::vector<double> x = randomVectors(n, samples, seed);
     std::vector<double> g = multiply(grid, n, z, ldz, true, multiply(grid, n, z, ldz, false, x, samples), samples);
-    for (std::size_t k = 0; k < g.size(); ++k)
+    for (std::size_t k = 0, end = g.size(); k < end; ++k)
     {
         g[k] -= x[k];
     }

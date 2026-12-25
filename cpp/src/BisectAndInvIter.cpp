@@ -231,7 +231,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
 {
     // The roots: the starting interval of every block, with its indices among first .. last - 1.
     std::vector<Branch> level, next;
-    for (Index b = 0; b < static_cast<Index>(m_blocks.size()); ++b)
+    for (Index b = 0, blocks = static_cast<Index>(m_blocks.size()); b < blocks; ++b)
     {
         const Block &block = m_blocks[static_cast<std::size_t>(b)];
         const Index begin = std::max(first, block.first);
@@ -276,7 +276,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
     {
         below.assign(level.size(), -1);
         open.clear();
-        for (std::size_t k = 0; k < level.size(); ++k)
+        for (std::size_t k = 0, end = level.size(); k < end; ++k)
         {
             if (!isFinal(level[k]))
             {
@@ -303,8 +303,9 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
             }
         }
 
+        const std::size_t batchCount = batches.size();
 #pragma omp parallel for schedule(dynamic)
-        for (std::size_t b = 0; b < batches.size(); ++b)
+        for (std::size_t b = 0; b < batchCount; ++b)
         {
             const Batch &batch = batches[b];
             const Block &block = blockOfBranch(level[open[batch.first]]);
@@ -314,12 +315,12 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
             {
                 std::array<double, kCountBatch> middles{};
                 std::array<Index, kCountBatch> counted{};
-                for (std::size_t j = 0; j < middles.size(); ++j)
+                for (std::size_t j = 0, end = middles.size(); j < end; ++j)
                 {
                     middles[j] = middleOf(level[open[batch.first + j]]);
                 }
                 BandDispatch::countBatch<double, kCountBatch>(band, middles.data(), pivmin, counted.data());
-                for (std::size_t j = 0; j < counted.size(); ++j)
+                for (std::size_t j = 0, end = counted.size(); j < end; ++j)
                 {
                     below[open[batch.first + j]] = counted[j];
                 }
@@ -337,7 +338,7 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
         }
 
         next.clear();
-        for (std::size_t k = 0; k < level.size(); ++k)
+        for (std::size_t k = 0, end = level.size(); k < end; ++k)
         {
             const Branch &branch = level[k];
             const Index offset = blockOfBranch(branch).first - first;
@@ -1154,12 +1155,12 @@ std::vector<BisectAndInvIter::NetGroup> BisectAndInvIter::netGroups(const Run &r
     while (changed)
     {
         changed = false;
-        for (std::size_t r = 0; r < ranges.size() && ranges.size() > 1; ++r)
+        for (std::size_t r = 0, end = ranges.size(); r < end && end > 1; ++r)
         {
             const auto [s, t] = ranges[r];
             if (t - s == 1 && !at(s).isolated)
             {
-                const bool down = r + 1 == ranges.size() ||
+                const bool down = r + 1 == end ||
                                   (r > 0 && (at(s).lo - at(s - 1).hi).toDouble() <= (at(t).lo - at(s).hi).toDouble());
                 const std::size_t into = down ? r - 1 : r;
                 ranges[into] = {ranges[into].first, ranges[into + 1].second};
@@ -1240,7 +1241,7 @@ std::vector<BisectAndInvIter::NetGroup> BisectAndInvIter::netGroups(const Run &r
 
     // 3. Sub-groups that cannot be computed; the result.
     std::vector<NetGroup> result;
-    for (std::size_t q = 0; q < ranges.size(); ++q)
+    for (std::size_t q = 0, end = ranges.size(); q < end; ++q)
     {
         NetGroup net;
         net.first = run.first + ranges[q].first;
@@ -1403,7 +1404,7 @@ void BisectAndInvIter::Statistics::reduce(MPI_Comm comm)
         values.push_back(*value);
     }
     MPI::allreduceInPlace(values.data(), static_cast<Index>(values.size()), MPI_SUM, comm);
-    for (std::size_t k = 0; k < values.size(); ++k)
+    for (std::size_t k = 0, end = values.size(); k < end; ++k)
     {
         *sums[k] = values[k];
     }
@@ -1503,7 +1504,7 @@ std::vector<int> BisectAndInvIter::assign(const std::vector<Item> &items, std::v
     using Load = std::pair<double, int>;  // (estimated work, rank)
     std::vector<Index> order;
     std::vector<Index> vectors(static_cast<std::size_t>(processes));
-    for (std::size_t r = 0; r + 1 < roundStarts.size(); ++r)
+    for (std::size_t r = 0, end = roundStarts.size(); r + 1 < end; ++r)
     {
         order.clear();
         for (Index k = roundStarts[r]; k < roundStarts[r + 1]; ++k)
@@ -1692,7 +1693,7 @@ void BisectAndInvIter::computeItem(const Item &item, const std::vector<Isolation
         // The interval of the sub-group: the hull of its isolations.
         QuadDouble lo = isolations[static_cast<std::size_t>(item.isolation)].lo;
         QuadDouble hi = isolations[static_cast<std::size_t>(item.isolation)].hi;
-        for (Index j = 1; j < item.size(); ++j)
+        for (Index j = 1, end = item.size(); j < end; ++j)
         {
             const Isolation &isolation = isolations[static_cast<std::size_t>(item.isolation + j)];
             lo = isolation.lo < lo ? isolation.lo : lo;
@@ -2203,7 +2204,7 @@ void BisectAndInvIter::checkNets(const std::vector<Item> &items, const double *z
 std::vector<Index> BisectAndInvIter::ascendingOrder(const std::vector<double> &w)
 {
     std::vector<Index> order(w.size());
-    for (std::size_t k = 0; k < order.size(); ++k)
+    for (std::size_t k = 0, end = order.size(); k < end; ++k)
     {
         order[k] = static_cast<Index>(k);
     }

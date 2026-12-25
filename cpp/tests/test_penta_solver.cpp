@@ -183,7 +183,7 @@ private:
         const Solution reference = solveWithReference(n, seed, options, c.extraLd, c.magnitude, layout);
 
         double difference = 0.0;
-        for (std::size_t i = 0; i < port.w.size(); ++i)
+        for (std::size_t i = 0, end = port.w.size(); i < end; ++i)
         {
             const double d = std::abs(port.w[i] - reference.w[i]);
             difference = std::max(difference, std::isnan(d) ? HUGE_VAL : d);
@@ -215,7 +215,7 @@ private:
         Checks::check(orthogonality < 1e-12, at + ": orthogonality " + std::to_string(orthogonality));
         bool ascending = true;
         double difference = 0.0;
-        for (std::size_t i = 0; i < bi2.w.size(); ++i)
+        for (std::size_t i = 0, end = bi2.w.size(); i < end; ++i)
         {
             ascending = ascending && (i == 0 || bi2.w[i - 1] <= bi2.w[i]);
             const double d = std::abs(bi2.w[i] - dc.w[i]);

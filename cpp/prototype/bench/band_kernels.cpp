@@ -468,7 +468,7 @@ double normInf(const Band<H> &band)
     for (Index i = 0; i < band.n; ++i)
     {
         double sum = 0.0;
-        for (Index j = std::max<Index>(0, i - H); j <= std::min(band.n - 1, i + H); ++j)
+        for (Index j = std::max<Index>(0, i - H), last = std::min(band.n - 1, i + H); j <= last; ++j)
         {
             sum += std::abs(band(i, j));
         }
@@ -484,7 +484,7 @@ std::vector<double> eigenvalues(const Band<H> &band)
     std::vector<double> a(static_cast<std::size_t>(n) * n, 0.0);
     for (int j = 0; j < n; ++j)
     {
-        for (int i = std::max(0, j - H); i <= std::min(n - 1, j + H); ++i)
+        for (int i = std::max(0, j - H), last = std::min(n - 1, j + H); i <= last; ++i)
         {
             a[static_cast<std::size_t>(j) * n + i] = band(i, j);
         }
@@ -587,7 +587,7 @@ static void checkAgainstLibrary()
         const Band<2> band = randomBand<2>(500, graded ? 11 : 10, graded);
         const std::vector<double> w = eigenvalues(band);
         std::vector<double> shifts = {w.front() - 1.0, w.back() + 1.0, 0.0};
-        for (std::size_t i = 0; i < w.size(); i += 37)
+        for (std::size_t i = 0, end = w.size(); i < end; i += 37)
         {
             shifts.push_back(w[i]);
             shifts.push_back(0.5 * (w[i] + w[std::min(i + 1, w.size() - 1)]));
@@ -617,7 +617,7 @@ static void checkBand(Index n, int matrices)
         std::vector<Index> expected;
         points.push_back(w.front() - 0.1 * norm);
         expected.push_back(0);
-        for (std::size_t i = 0; i + 1 < w.size(); ++i)
+        for (std::size_t i = 0, end = w.size(); i + 1 < end; ++i)
         {
             if (w[i + 1] - w[i] > 1e-9 * norm)
             {
@@ -631,7 +631,7 @@ static void checkBand(Index n, int matrices)
         }
         points.push_back(w.back() + 0.1 * norm);
         expected.push_back(n);
-        for (std::size_t p = 0; p < points.size(); ++p)
+        for (std::size_t p = 0, end = points.size(); p < end; ++p)
         {
             const Index c = BandKernels<H>::template count<double>(band, points[p], pivmin);
             check(c == expected[p], "H = " + std::to_string(H) + (graded ? " graded" : "") + ": count at gap " +
@@ -639,7 +639,7 @@ static void checkBand(Index n, int matrices)
                                         std::to_string(expected[p]));
             ++counted;
         }
-        for (std::size_t p = 0; p + 8 <= points.size(); p += 8)
+        for (std::size_t p = 0, end = points.size(); p + 8 <= end; p += 8)
         {
             Index batch[8];
             BandKernels<H>::template countBatch<double, 8>(band, &points[p], pivmin, batch);
@@ -654,7 +654,7 @@ static void checkBand(Index n, int matrices)
         std::mt19937_64 generator(99 + m);
         std::uniform_real_distribution<double> uniform(-1.0, 1.0);
         std::vector<double> b(static_cast<std::size_t>(n));
-        for (std::size_t i = 0; i < w.size(); i += std::max<std::size_t>(1, w.size() / 16))
+        for (std::size_t i = 0, end = w.size(), step = std::max<std::size_t>(1, end / 16); i < end; i += step)
         {
             for (const double x : {w[i], w[i] + 1e-8 * norm, w[i] + 1e-3 * norm})
             {
@@ -668,7 +668,7 @@ static void checkBand(Index n, int matrices)
                 double entries = 0.0;
                 for (Index r = 0; r < n; ++r)
                 {
-                    for (Index j = std::max<Index>(0, r - H); j <= std::min(n - 1, r + H); ++j)
+                    for (Index j = std::max<Index>(0, r - H), last = std::min(n - 1, r + H); j <= last; ++j)
                     {
                         entries = std::max(entries, std::abs(band(r, j) - (r == j ? x : 0.0)));
                     }
@@ -867,7 +867,7 @@ static void printTimes(Index n)
     {
         const int k = kOrder[i];
         std::printf("%-34s", kKernelNames[i]);
-        for (std::size_t h = 0; h < t.size(); ++h)
+        for (std::size_t h = 0, end = t.size(); h < end; ++h)
         {
             std::printf(" %8.1f (%5.2f)", t[h][k], t[h][k] / t[0][k]);
         }

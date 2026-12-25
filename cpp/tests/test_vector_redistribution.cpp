@@ -106,7 +106,7 @@ private:
                 }
             }
             std::vector<Index> got;
-            for (Index g = layout.firstOwnDiagonal(0); g >= 0 && g < n; g += layout.diagonalPeriod())
+            for (Index g = layout.firstOwnDiagonal(0), step = layout.diagonalPeriod(); g >= 0 && g < n; g += step)
             {
                 got.push_back(g);
             }

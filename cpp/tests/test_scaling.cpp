@@ -92,9 +92,10 @@ private:
     static double upperMaxAbs(const LocalLayout &layout, const std::vector<double> &a)
     {
         double maxAbs = 0.0;
-        for (Index j = 0; j < layout.localCols(); ++j)
+        for (Index j = 0, cols = layout.localCols(); j < cols; ++j)
         {
-            for (Index i = 0; i < layout.localRows() && layout.globalRow(i) <= layout.globalCol(j); ++i)
+            for (Index i = 0, rows = layout.localRows(), column = layout.globalCol(j);
+                 i < rows && layout.globalRow(i) <= column; ++i)
             {
                 maxAbs = std::max(maxAbs, std::abs(a[static_cast<std::size_t>(i + j * layout.ld())]));
             }
@@ -115,9 +116,9 @@ private:
 
         // Upper triangle times 2^k, the rest untouched.
         bool upperOk = true, restOk = true;
-        for (Index j = 0; j < layout.localCols(); ++j)
+        for (Index j = 0, cols = layout.localCols(); j < cols; ++j)
         {
-            for (Index i = 0; i < layout.ld(); ++i)
+            for (Index i = 0, end = layout.ld(); i < end; ++i)
             {
                 const std::size_t k = static_cast<std::size_t>(i + j * layout.ld());
                 const bool upper = i < layout.localRows() && layout.globalRow(i) <= layout.globalCol(j);

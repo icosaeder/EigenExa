@@ -164,7 +164,7 @@ struct TestBand
         std::vector<double> a(static_cast<std::size_t>(n * n), 0.0);
         for (Index j = 0; j < n; ++j)
         {
-            for (Index i = std::max<Index>(0, j - H); i <= std::min(n - 1, j + H); ++i)
+            for (Index i = std::max<Index>(0, j - H), last = std::min(n - 1, j + H); i <= last; ++i)
             {
                 a[static_cast<std::size_t>(i + j * n)] = at(i, j);
             }
@@ -218,7 +218,7 @@ private:
         for (Index i = 0; i < n; ++i)
         {
             double sum = 0.0;
-            for (Index j = std::max<Index>(0, i - H); j <= std::min(n - 1, i + H); ++j)
+            for (Index j = std::max<Index>(0, i - H), last = std::min(n - 1, i + H); j <= last; ++j)
             {
                 sum += std::abs(band.at(i, j));
             }
@@ -359,12 +359,12 @@ private:
         {
             std::array<Real, W> x;
             std::array<Index, W> below{};
-            for (std::size_t j = 0; j < x.size(); ++j)
+            for (std::size_t j = 0, end = x.size(); j < end; ++j)
             {
                 x[j] = shifts[start + j < size ? start + j : start];
             }
             Kernels::template countBatch<Real, W>(band.view(), x.data(), pivmin, below.data());
-            for (std::size_t j = 0; j < x.size() && start + j < size; ++j)
+            for (std::size_t j = 0, end = x.size(); j < end && start + j < size; ++j)
             {
                 differ += below[j] != Kernels::template count<Real>(band.view(), x[j], pivmin) ? 1 : 0;
             }
@@ -424,7 +424,7 @@ private:
         };
         for (Index j = 0; j < n; ++j)
         {
-            for (Index i = std::max<Index>(0, j - H); i <= std::min(n - 1, j + H); ++i)
+            for (Index i = std::max<Index>(0, j - H), last = std::min(n - 1, j + H); i <= last; ++i)
             {
                 at(i, j) = band.at(i, j) - (i == j ? x : 0.0);
             }
@@ -757,13 +757,13 @@ private:
             differ += BandDispatch::count<QuadDouble>(view, QuadDouble(x), QuadDouble(pivmin)) !=
                       Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin));
         }
-        for (std::size_t start = 0; start < shifts.size(); start += 8)
+        for (std::size_t start = 0, end = shifts.size(); start < end; start += 8)
         {
             std::array<double, 8> x{};
             std::array<Index, 8> viaDispatch{}, direct{};
-            for (std::size_t j = 0; j < x.size(); ++j)
+            for (std::size_t j = 0, width = x.size(); j < width; ++j)
             {
-                x[j] = shifts[start + j < shifts.size() ? start + j : start];
+                x[j] = shifts[start + j < end ? start + j : start];
             }
             BandDispatch::countBatch<double, 8>(view, x.data(), pivmin, viaDispatch.data());
             Kernels::template countBatch<double, 8>(band.view(), x.data(), pivmin, direct.data());
@@ -776,11 +776,11 @@ private:
             differ += BandDispatch::factorise<DoubleDouble>(view, x, pivminDD, viaDispatch) !=
                       Kernels::template factorise<DoubleDouble>(band.view(), x, pivminDD, direct);
             differ += viaDispatch.h != H || direct.h != H || viaDispatch.n != n;
-            for (std::size_t i = 0; i < direct.upper.size(); ++i)
+            for (std::size_t i = 0, end = direct.upper.size(); i < end; ++i)
             {
                 differ += same(viaDispatch.upper[i], direct.upper[i]) ? 0 : 1;
             }
-            for (std::size_t i = 0; i < direct.multiplier.size(); ++i)
+            for (std::size_t i = 0, end = direct.multiplier.size(); i < end; ++i)
             {
                 differ += same(viaDispatch.multiplier[i], direct.multiplier[i]) ? 0 : 1;
             }

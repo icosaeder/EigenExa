@@ -49,7 +49,7 @@ private:
                 if (c == 0)
                 {
                     totalRows += layout.localRows();
-                    for (Index li = 0; li < layout.localRows(); ++li)
+                    for (Index li = 0, rows = layout.localRows(); li < rows; ++li)
                     {
                         const Index i = layout.globalRow(li);
                         Checks::check(i < n && layout.rowOwner(i) == r && layout.localRow(i) == li,
@@ -63,7 +63,7 @@ private:
                 if (r == 0)
                 {
                     totalCols += layout.localCols();
-                    for (Index lj = 0; lj < layout.localCols(); ++lj)
+                    for (Index lj = 0, cols = layout.localCols(); lj < cols; ++lj)
                     {
                         const Index j = layout.globalCol(lj);
                         Checks::check(j < n && layout.colOwner(j) == c && layout.localCol(j) == lj,

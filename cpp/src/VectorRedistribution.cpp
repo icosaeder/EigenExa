@@ -23,7 +23,7 @@ VectorRedistribution::VectorRedistribution(const ProcessGrid &grid, Index maxLen
     m_displacements(static_cast<std::size_t>(grid.rows()))
 {
     int sources = 0;
-    for (std::size_t row = 0; row < m_firstShared.size(); ++row)
+    for (std::size_t row = 0, end = m_firstShared.size(); row < end; ++row)
     {
         m_firstShared[row] =
             SolverLayout::firstDiagonal(grid.rows(), grid.cols(), static_cast<int>(row), grid.myCol());

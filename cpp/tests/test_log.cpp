@@ -111,7 +111,7 @@ private:
 
         Checks::check(got.size() == expected.size(), name + ": expected " + std::to_string(expected.size()) +
                                                          " lines, got " + std::to_string(got.size()) + ":\n" + output);
-        for (std::size_t i = 0; i < std::min(got.size(), expected.size()); ++i)
+        for (std::size_t i = 0, end = std::min(got.size(), expected.size()); i < end; ++i)
         {
             Checks::check(matchesLine(got[i], rank, size, expected[i]), name + ": unexpected line: " + got[i]);
         }

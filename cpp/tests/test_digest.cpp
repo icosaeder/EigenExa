@@ -60,7 +60,7 @@ private:
     {
         const Index rows = 3, cols = 4, ld = 5;
         std::vector<double> a(static_cast<std::size_t>(ld * cols));
-        for (std::size_t k = 0; k < a.size(); ++k)
+        for (std::size_t k = 0, end = a.size(); k < end; ++k)
         {
             a[k] = 0.25 * static_cast<double>(k) - 1.0;
         }
@@ -109,9 +109,9 @@ private:
         constexpr Index kBlockSize = 128;
         const LocalLayout layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), kBlockSize);
         std::vector<double> a(static_cast<std::size_t>(layout.ld() * layout.localCols()), 0.0);
-        for (Index c = 0; c < layout.localCols(); ++c)
+        for (Index c = 0, cols = layout.localCols(); c < cols; ++c)
         {
-            for (Index r = 0; r < layout.localRows(); ++r)
+            for (Index r = 0, rows = layout.localRows(); r < rows; ++r)
             {
                 a[static_cast<std::size_t>(r + c * layout.ld())] =
                     TestMatrix::value(5, static_cast<std::uint64_t>(layout.globalRow(r)),

@@ -687,9 +687,9 @@ public:
                     return;
                 }
                 known->fillLocal(gridRows, gridCols, solver.myRow(), solver.myCol(), a.data(), ld);
-                for (Index c = 0; c < local.localCols() && o.magnitude != 1.0; ++c)
+                for (Index c = 0, cols = local.localCols(); c < cols && o.magnitude != 1.0; ++c)
                 {
-                    for (Index r = 0; r < local.localRows(); ++r)
+                    for (Index r = 0, rows = local.localRows(); r < rows; ++r)
                     {
                         a[static_cast<std::size_t>(r + c * ld)] *= o.magnitude;
                     }
@@ -764,7 +764,7 @@ public:
             if (known)
             {
                 double largest = 0.0;
-                for (std::size_t i = 0; i < w.size(); ++i)
+                for (std::size_t i = 0, end = w.size(); i < end; ++i)
                 {
                     const double lambda = o.magnitude * known->eigenvalues()[i];
                     largest = std::max(largest, std::abs(lambda));

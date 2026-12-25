@@ -2161,8 +2161,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         batches (count without pivmin, countBatch, `kCountBatch` and the
         batched statistics removed); **R3c** N6b2c's tests (h > 2 in the
         stage), their CTests, and the measurements.
-      - **R3a** *(done; for Kon's review)*: the retraction count in the
-        library.
+      - **R3a** *(done)*: the retraction count in the library.
         - `src/BandKernels.hpp`: `count` is the retraction count of R2
           (the same code: `Window`, `pivot1`, `pivot2`, `interchange`,
           `congruence`, `kAlpha`; `pivmin` unnamed and unused, kept until
@@ -2200,6 +2199,25 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           n = 1500 np 1 0a3d51f2f18c29fa, np 4 bdf098a99ac7573c; 1200
           degenerate 2fb6c8941bb20748, cluster_1e-14 b7969c9bcd7f1758; 900
           double 2a992d6215b1b4d3.
+        - *Reviewed (Kon): OK. Committed. From the review: a loop limit
+          that is a call is computed once in the init statement
+          (C++PORT.md, D11), first in R3a's count, then in all the code
+          (below).*
+      - **Loop limits** *(done; for Kon's review)*: D11's new rule applied
+        to all the code (`src`, `tests`, `benchmarks`, `examples`,
+        `prototype/bench`): 105 loops, found and rewritten by a script that
+        parses every `for` header and skips a limit the body may change
+        (an assignment, `push_back`, `erase`, ... on an object of the
+        limit), then each looked at by hand: 29 files. Hand-made: the
+        bisection's batches under `#pragma omp parallel for` (limit before
+        the pragma), the merge of ranges (`r < end && end > 1`, the body
+        breaks right after its `erase`), the isolation check of
+        `test_bisect_and_inv_iter` (`if (run.size() <= 1) continue;` in
+        place of the guard in the condition), names where `end` would
+        shadow or clash (`blocks`, `width`, `algorithms`, `sizes`,
+        `threads`, `column`). Left: `entry != held.end()` (the body
+        erases). The build with `-Wshadow` gives no warnings. Results the
+        same bits: the solver's digests equal R3a's.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

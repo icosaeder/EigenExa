@@ -587,7 +587,7 @@ public:
                 else if (magnitude(a11) < alpha * lambda)
                 {
                     Real sigma = zero;  // column r, its diagonal included (sigma >= lambda)
-                    for (Index i = std::max(p, r - H); i <= std::min(n - 1, r + H); ++i)
+                    for (Index i = std::max(p, r - H), last = std::min(n - 1, r + H); i <= last; ++i)
                     {
                         const Real v = magnitude(w.entry(i, r));
                         sigma = v > sigma ? v : sigma;

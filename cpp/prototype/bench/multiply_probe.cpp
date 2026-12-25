@@ -311,7 +311,7 @@ static void panel(const Problem &p, Index first, Index last, double *rows, doubl
             continue;
         }
         const Index common = c;  // the rows all the share's columns have
-        for (Index chunk = 0; chunk < common; chunk += chunkRows<H>())
+        for (Index chunk = 0, step = chunkRows<H>(); chunk < common; chunk += step)
         {
             const Index count = std::min(common, chunk + chunkRows<H>()) - chunk;
             for (Index g = 0; g < width; g += G)
@@ -559,7 +559,7 @@ int main(int argc, char **argv)
     addVariants<32>(all);
     // The library's kernel first: the others are compared with it.
     std::vector<Variant> variants = {all[0]};
-    for (std::size_t i = 1; i < all.size(); ++i)
+    for (std::size_t i = 1, end = all.size(); i < end; ++i)
     {
         if (std::find(vectors.begin(), vectors.end(), all[i].h) != vectors.end())
         {

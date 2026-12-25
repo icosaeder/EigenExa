@@ -375,6 +375,29 @@ the CTest names. The identifiers (`BisectAndInvIter`, ...) stay.
   or combined (`for (Index r = 1; r * r <= static_cast<Index>(nProcs);
   ++r)`), and the value is cast down to `int` where an `int` is needed;
   no inline widening of one operand (`Index{r} * r`).
+- Loop limits computed once (Kon, N6b2c R3a review): a limit or step of a
+  `for` loop that is a call (a function, a member function such as
+  `.size()` or `layout.localCols()`, `std::min` / `std::max`) is computed
+  in the loop's init statement, and the condition compares with that value:
+  ```cpp
+  for (Index i = std::max(p, r - H), last = std::min(n - 1, r + H); i <= last; ++i)
+  for (std::size_t k = 0, end = values.size(); k < end; ++k)
+  for (Index g = layout.firstOwnDiagonal(0), step = layout.diagonalPeriod(); g >= 0 && g < n; g += step)
+  ```
+  So it is evaluated once whatever the compiler can prove about the body
+  (a write through a pointer or a reference can keep it from hoisting a
+  call that reads memory), and the reader sees that it is fixed. Names:
+  `end` for an exclusive limit and for a size, `last` for an inclusive
+  limit, `rows` / `cols` for a layout's local rows and columns, `step`; a
+  name of its own where these would shadow another (`algorithms`,
+  `sizes`, `threads`, `blocks`; the code builds without warnings under
+  `-Wshadow`). Stay in the condition: variables, data members and fields
+  (`n`, `m_n`, `run.end`), casts of them and arithmetic on them
+  (`r * r <= static_cast<Index>(nProcs)`); a limit the body changes
+  (`entry != held.end()` while erasing). A loop under `#pragma omp for`
+  keeps one declaration in its init statement (OpenMP's canonical loop
+  form): its limit is computed before the pragma (`const std::size_t
+  batchCount = batches.size();`).
 - `Version` has `string()`, `ilp64()` and `buildInfo()`; not `major()` /
   `minor()`, which are macros in glibc's `<sys/sysmacros.h>`.
 - Every function has a Doxygen comment (`/** ... */`, `@brief`, `@param`,

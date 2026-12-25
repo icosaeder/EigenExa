@@ -105,10 +105,10 @@ public:
             // 3. This process's part of A; on the way, its share of the
             //    trace and of the squared Frobenius norm.
             double sums[2] = {0.0, 0.0};
-            for (EigenExa::Index j = 0; j < layout.localCols(); ++j)
+            for (EigenExa::Index j = 0, cols = layout.localCols(); j < cols; ++j)
             {
                 const EigenExa::Index column = layout.globalCol(j);
-                for (EigenExa::Index i = 0; i < layout.localRows(); ++i)
+                for (EigenExa::Index i = 0, rows = layout.localRows(); i < rows; ++i)
                 {
                     const EigenExa::Index row = layout.globalRow(i);
                     const double value = element(row, column);

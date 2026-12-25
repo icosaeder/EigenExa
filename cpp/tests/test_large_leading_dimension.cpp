@@ -135,7 +135,7 @@ private:
         // Compact copies for the verification (the local part of Z; A anew).
         const Index compactLd = layout.ld();
         std::vector<double> zCompact(static_cast<std::size_t>(compactLd * layout.colCapacity()));
-        for (Index j = 0; j < layout.localCols(); ++j)
+        for (Index j = 0, cols = layout.localCols(); j < cols; ++j)
         {
             std::copy_n(&z.data()[j * ld], layout.localRows(), &zCompact[static_cast<std::size_t>(j * compactLd)]);
         }

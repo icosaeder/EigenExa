@@ -181,10 +181,10 @@ private:
         // T as a dense element-cyclic matrix, for the measures.
         const std::vector<double> full = TestBands::dense(band);
         std::vector<double> t(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
-        for (Index lj = 0; lj < layout.localCols(); ++lj)
+        for (Index lj = 0, cols = layout.localCols(); lj < cols; ++lj)
         {
             const Index j = lj * grid.cols() + grid.myCol();
-            for (Index li = 0; li < layout.localRows(); ++li)
+            for (Index li = 0, rows = layout.localRows(); li < rows; ++li)
             {
                 const Index i = li * grid.rows() + grid.myRow();
                 t[static_cast<std::size_t>(li + lj * ld)] = full[static_cast<std::size_t>(i + j * n)];

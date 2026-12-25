@@ -237,7 +237,7 @@ private:
             }
         }
         double differenceQ = 0.0, differenceS = 0.0;
-        for (std::size_t e = 0; e < q.size(); ++e)
+        for (std::size_t e = 0, end = q.size(); e < end; ++e)
         {
             differenceQ = std::max(differenceQ, std::abs(q[e] - x[e]));
             differenceS = std::max(differenceS, std::abs(q[e] - s[e]));

@@ -69,7 +69,7 @@ private:
     template <int W>
     static void countAll(const Band &band, const std::vector<double> &shifts, std::vector<Index> &below)
     {
-        for (std::size_t s = 0; s < shifts.size(); s += W)
+        for (std::size_t s = 0, end = shifts.size(); s < end; s += W)
         {
             BandDispatch::countBatch<double, W>(band, &shifts[s], kPivmin, &below[s]);
         }
@@ -83,7 +83,7 @@ private:
         switch (width)
         {
         case 1:
-            for (std::size_t s = 0; s < shifts.size(); ++s)
+            for (std::size_t s = 0, end = shifts.size(); s < end; ++s)
             {
                 below[s] = BandDispatch::count<double>(band, shifts[s], kPivmin);
             }
@@ -198,7 +198,7 @@ public:
             {
                 std::vector<Index> &counts = kernel == 0 ? plain : below;
                 fastest[kernel] = std::min(fastest[kernel], measure(kWidths[kernel], band, shifts, counts));
-                for (std::size_t s = 0; kernel > 0 && s < shifts.size(); ++s)
+                for (std::size_t s = 0, end = shifts.size(); kernel > 0 && s < end; ++s)
                 {
                     differ += below[s] != plain[s] ? 1 : 0;
                 }

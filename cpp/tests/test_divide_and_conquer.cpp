@@ -296,7 +296,7 @@ private:
     {
         std::vector<double> result = padding;
         const Index ld = m_layout.ld();
-        for (Index j = 0; j < m_layout.localCols(); ++j)
+        for (Index j = 0, cols = m_layout.localCols(); j < cols; ++j)
         {
             std::copy_n(&local[j * ld], m_layout.localRows(), result.begin() + j * ld);
         }
@@ -470,7 +470,7 @@ private:
                                        IWORK(indxr), IWORK(indxc), IWORK(ictot), m_npcol, &threadValue);
             threadInfo[static_cast<std::size_t>(omp_get_thread_num())] = threadValue;
         });
-        for (int j = 0; j < omp_get_max_threads(); ++j)
+        for (int j = 0, threads = omp_get_max_threads(); j < threads; ++j)
         {
             info = std::max(info, threadInfo[static_cast<std::size_t>(j)]);
         }
@@ -549,7 +549,7 @@ private:
         double s[kHbw];
         for (int j = 1; j <= kHbw; ++j)
         {
-            for (int k = 1; k <= std::min(j, n - im1); ++k)
+            for (int k = 1, last = std::min(j, n - im1); k <= last; ++k)
             {
                 c[(kHbw + k - j - 1) + (k - 1) * kHbw] = E(im1 - j + k, j);
             }
