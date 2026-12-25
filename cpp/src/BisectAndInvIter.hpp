@@ -415,10 +415,11 @@ protected:
 
     /**
      * Midpoints of one block counted at once by BandKernels' countBatch
-     * (S12b): 8 fills a vector register of AVX-512 and two of AVX2 where the
-     * compiler vectorises the loops over the shifts, and gives the processor
-     * eight independent chains of divisions where it does not. (From h = 6
-     * on, countBatch counts one shift after the other: kBatchPays.)
+     * (S12b): 8 filled a vector register of AVX-512 and two of AVX2 where the
+     * compiler vectorised the loops over the shifts. Since N6b2c R3 (the
+     * count by the retraction algorithm, whose pivots depend on the shift)
+     * countBatch counts one shift after the other for every h; the batches
+     * go in step R3b.
      */
     static constexpr int kCountBatch = 8;
 

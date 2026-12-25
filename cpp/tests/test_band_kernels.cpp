@@ -2,7 +2,7 @@
  * @file test_band_kernels.cpp
  * @brief Tests of BI2's kernels on a symmetric band of half-bandwidth H
  *        (src/BandKernels.hpp; optimisation.md, 6.4, steps S2 and S7, and N6,
- *        steps N6b1 and N6b2a), in double, in double-double and in
+ *        steps N6b1, N6b2a and N6b2c R3), in double, in double-double and in
  *        quad-double, for every H of SupportedHalfBandwidths (2, 3, 4, 6, 8,
  *        12, 16, 24, 32).
  *
@@ -37,8 +37,17 @@
  *  1b. countBatch (S12b) gives count()'s counts: in double at T's
  *     eigenvalues and the doubles next to them, at the diagonal entries and
  *     at the shifts of 1, for W = 1, 2, 4, 8; in double-double (W = 4) and
- *     quad-double (W = 2) at the shifts of 1 (for H > 4 countBatch counts
- *     one shift after the other, BandKernels::kBatchPays);
+ *     quad-double (W = 2) at the shifts of 1 (since R3 countBatch counts
+ *     one shift after the other);
+ *  1c. counts where leading principal minors are singular together
+ *     (N6b2c; the count before R3, from the signs of the leading minors,
+ *     was wrong there in double and in quad-double): integer bands with
+ *     entries in {-1, 0, 1} from the hash (n = 3 .. 40) at the integer
+ *     shifts -4 .. 4, and the band of ones with zero diagonal (n = 64, 200;
+ *     at h = 6, n = 64, x = -1 the former count gave 27 for 29 .. 30) at
+ *     -1, 0, 1: every count, in double, double-double and quad-double,
+ *     between the eigenvalues (DSYEVD) below x - 1e-9 ||T|| and those below
+ *     x + 1e-9 ||T||;
  *  2. factorise and solve, at up to 8 of these midpoints and at -2 ||T||
  *     (well conditioned), right-hand side b from a hash:
  *     - backward error ||b - (T - x I) y||_inf / (||T - x I||_inf ||y||_inf
@@ -188,6 +197,7 @@ private:
         double apply = 0.0, rayleigh = 0.0;             // in their bounds' units
         int counts = 0, solves = 0;
         int batchedCounts = 0;
+        int degenerateCounts = 0;  // shifts of check 1c (each in the three types)
         int dispatched = 0;  // shifts of the dispatch's comparisons
     };
 
@@ -797,6 +807,79 @@ private:
                                        std::to_string(H) + ">'s");
     }
 
+    // ---- 1c. Counts at singular leading minors ------------------------------------------
+
+    /// The counts of @p band at @p shifts within the eigenvalues within 1e-9 ||T|| (see the file comment, 1c).
+    static void checkDegenerate(const Band &band, const std::vector<double> &shifts)
+    {
+        const double tNorm = norm(band);
+        const double tolerance = 1e-9 * tNorm;
+        const double pivmin = kEps * kEps * std::max(tNorm, std::numeric_limits<double>::min());
+        int wrong = 0;
+        for (const double x : shifts)
+        {
+            Index low = 0;
+            Index high = 0;
+            for (const double lambda : band.lambda)
+            {
+                low += lambda < x - tolerance ? 1 : 0;
+                high += lambda < x + tolerance ? 1 : 0;
+            }
+            const Index counted[3] = {
+                Kernels::template count<double>(band.view(), x, pivmin),
+                Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin)),
+                Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin))};
+            for (const Index c : counted)
+            {
+                wrong += c < low || c > high ? 1 : 0;
+            }
+        }
+        m_worst.degenerateCounts += static_cast<int>(shifts.size());
+        Checks::check(wrong == 0, band.name + ", n = " + std::to_string(band.n) + ": " + std::to_string(wrong) +
+                                      " counts outside the eigenvalues near the shifts");
+    }
+
+    static void checkDegenerateCounts()
+    {
+        constexpr int kBands = H <= 8 ? 120 : 40;
+        constexpr std::uint64_t kSeed = 7;
+        for (int b = 0; b < kBands; ++b)
+        {
+            Band band;
+            band.name = "integer band " + std::to_string(b);
+            band.n = 3 + b % 38;
+            for (int k = 0; k <= H; ++k)
+            {
+                std::vector<double> &diagonal = k == 0 ? band.d : band.o[static_cast<std::size_t>(k - 1)];
+                diagonal.assign(static_cast<std::size_t>(band.n), 0.0);
+                for (Index i = 0; i + k < band.n; ++i)
+                {
+                    // -1, 0 or 1 from the hash's [-1, 1)
+                    const double value = TestMatrix::element(kSeed + static_cast<std::uint64_t>(b), i, i + k);
+                    diagonal[static_cast<std::size_t>(i)] = std::floor(1.5 * (value + 1.0)) - 1.0;
+                }
+            }
+            checkDegenerate(withOwnEigenvalues(band), {-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0});
+        }
+        for (const Index n : {Index{64}, Index{200}})
+        {
+            Band band;
+            band.name = "ones band, zero diagonal";
+            band.n = n;
+            band.d.assign(static_cast<std::size_t>(n), 0.0);
+            for (int k = 1; k <= H; ++k)
+            {
+                std::vector<double> &diagonal = band.o[static_cast<std::size_t>(k - 1)];
+                diagonal.assign(static_cast<std::size_t>(n), 0.0);
+                for (Index i = 0; i + k < n; ++i)
+                {
+                    diagonal[static_cast<std::size_t>(i)] = 1.0;
+                }
+            }
+            checkDegenerate(withOwnEigenvalues(band), {-1.0, 0.0, 1.0});
+        }
+    }
+
     /// The identity with x = 1: every pivot exactly zero, replaced by pivmin; y must be finite.
     static void checkSingular()
     {
@@ -865,11 +948,14 @@ public:
             }
         }
         checkSingular();
+        checkDegenerateCounts();
         if (rank == 0)
         {
-            std::printf("H = %d: %d batched counts against count(); %d counts, %d solves (each in double, "
-                        "double-double and quad-double); BandDispatch at %d shifts; worst values:\n",
-                        H, m_worst.batchedCounts, m_worst.counts, m_worst.solves, m_worst.dispatched);
+            std::printf("H = %d: %d batched counts against count(); %d counts, %d counts at singular leading "
+                        "minors, %d solves (each in double, double-double and quad-double); BandDispatch at %d "
+                        "shifts; worst values:\n",
+                        H, m_worst.batchedCounts, m_worst.counts, m_worst.degenerateCounts, m_worst.solves,
+                        m_worst.dispatched);
             std::printf("  backward error of the solves   %6.2f eps   %6.2f u_dd   %6.2f u_qd   (bounds %.0f)\n",
                         m_worst.backwardDouble, m_worst.backwardDD, m_worst.backwardQD, 16.0 * kGrowth);
             std::printf("  against LAPACK's band solver   %6.3f, %6.3f, %6.3f n eps kappa   (bound %.0f)\n",

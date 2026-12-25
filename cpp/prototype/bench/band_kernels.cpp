@@ -13,9 +13,12 @@
 //
 // Checks (any failure: exit code 1):
 //   1. H = 2 against the library's kernels (BandDispatch on a Band of h = 2;
-//      PentadiagonalKernels until N6b2b), bit for bit: count, countBatch,
-//      factorise (every factor), solve, apply, rayleigh, in double,
-//      double-double and quad-double.
+//      PentadiagonalKernels until N6b2b), bit for bit: factorise (every
+//      factor, and the count it returns), solve, apply, rayleigh, in double,
+//      double-double and quad-double; count and countBatch until N6b2c R3,
+//      since when the library counts by the retraction algorithm
+//      (prototype/bench/retraction_count.cpp), and this probe's count stays
+//      the elimination's.
 //   2. Every H: countBatch equals count, bit for bit.
 //   3. Every H: the counts at the midpoints between the eigenvalues of
 //      LAPACK's dsyev (where the gap is wider than 1e-9 ||T||) on random and
@@ -550,8 +553,6 @@ static void checkPentadiagonal(const Band<2> &band, const std::vector<double> &s
     {
         const Real x(shift);
         const std::string at = std::string(type) + ", x = " + std::to_string(shift);
-        check(BandKernels<2>::count<Real>(band, x, pivmin) == BandDispatch::count<Real>(view, x, pivmin),
-              "H = 2 count, " + at);
         BandFactors<Real, 2> mine;
         EigenExa::BandFactors<Real> library;
         const Index c1 = BandKernels<2>::factorise<Real>(band, x, pivmin, mine);
@@ -594,14 +595,6 @@ static void checkAgainstLibrary()
         checkPentadiagonal<double>(band, shifts, "double");
         checkPentadiagonal<DoubleDouble>(band, shifts, "double-double");
         checkPentadiagonal<QuadDouble>(band, shifts, "quad-double");
-        const EigenExa::Band view = band.pentadiagonal();
-        for (std::size_t s = 0; s + 8 <= shifts.size(); s += 8)
-        {
-            Index mine[8], library[8];
-            BandKernels<2>::countBatch<double, 8>(band, &shifts[s], 1e-300, mine);
-            BandDispatch::countBatch<double, 8>(view, &shifts[s], 1e-300, library);
-            check(std::equal(mine, mine + 8, library), "H = 2 countBatch");
-        }
     }
 }
 

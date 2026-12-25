@@ -1,7 +1,9 @@
 // Step R2 (optimisation.md, N6b2c): the count of eigenvalues below a shift
 // by Kaufman's retraction algorithm on the band, as a probe: its correctness
 // in double, double-double and quad-double, and its cost against the
-// library's count (BandKernels<H>::count). Not part of the library.
+// library's count before R3 (FormerCount<H>, below: BandKernels<H>::count
+// and countBatch up to R2). Since R3 the library's count is this one
+// (check 3). Not part of the library.
 //
 // L. Kaufman, "The retraction algorithm for factoring banded symmetric
 // matrices", Numer. Linear Algebra Appl. 14 (2007) 237-254. The prototype,
@@ -30,20 +32,23 @@
 //      (every tenth the band of ones with zero diagonal), n = 3 .. 40, at the
 //      integer shifts -4 .. 4: the count within the eigenvalues of dsyev
 //      within 1e-9 ||T|| of the shift, in double, double-double and
-//      quad-double. The library's count is checked the same way and its
-//      wrong counts reported (not a failure).
+//      quad-double. The former count is checked the same way and its wrong
+//      counts reported (not a failure).
 //   2. Generated bands (normal, outer, graded, ones, zero diagonal), n = 300:
 //      at the midpoints of the gaps between dsyev's eigenvalues wider than
 //      1e-9 ||T||, the count exact, in the three types; at the eigenvalues and
 //      at eigenvalues of leading submatrices, within 1e-9 ||T||; reported:
 //      the radius of the double counts (the smallest r such that the count
 //      lies between the eigenvalues below x - r and below x + r) in u ||T||.
-// Timing: ns per row of the count, retraction against the library, in
+//   3. The library's count (BandKernels<H>::count, since R3) equals this
+//      probe's bit for bit at the shifts on eigenvalues of check 2, in the
+//      three types.
+// Timing: ns per row of the count, retraction against the former count, in
 // double, double-double and quad-double, at 8 shifts across the spectrum of
 // a normal and of an outer band (n = 2000; --large N adds the double counts
-// at n = N); with the 2x2 pivots and retractions per row. Where the library
-// batches its double counts (kBatchPays, H <= 4, as BI2's bisection does),
-// also its countBatch of the 8 shifts, per shift.
+// at n = N); with the 2x2 pivots and retractions per row. Where the former
+// count batched its double counts (kBatchPays, H <= 4, as BI2's bisection
+// did), also its countBatch of the 8 shifts, per shift.
 //
 // Build (from this directory; IEEE semantics for double-double and
 // quad-double, as band_kernels.cpp):
@@ -389,6 +394,239 @@ private:
 };
 
 // --------------------------------------------------------------------------
+// The library's count before R3 (Martin and Wilkinson's elimination, the
+// signs of the leading principal minors; BandKernels<H>::count and
+// countBatch up to N6b2c R2), kept here for the comparison
+// --------------------------------------------------------------------------
+
+template <int H>
+class FormerCount
+{
+private:
+    static constexpr int kWidth = 2 * H + 1;
+    static constexpr int kRow = 3 * H + 1;
+    static constexpr int kSlots = H + 1;
+
+    template <class Real>
+    static Real magnitude(const Real &x)
+    {
+        return BandKernels<H>::magnitude(x);
+    }
+
+    static double entry(const SymmetricBand<H> &band, Index r, int c)
+    {
+        if (c < H)
+        {
+            const Index column = r - H + c;
+            return column >= 0 ? band.o[static_cast<std::size_t>(H - c - 1)][column] : 0.0;
+        }
+        return c == H ? band.d[r] : band.o[static_cast<std::size_t>(c - H - 1)][r];
+    }
+
+public:
+    /// Whether countBatch interleaves its shifts (as BI2's bisection did up to R3).
+    static constexpr bool kBatchPays = H <= 4;
+
+    /// The count of BandKernels<H>::eliminate (without factors).
+    template <class Real>
+    static Index count(const SymmetricBand<H> &band, const Real &x, const Real &pivmin)
+    {
+        const Index n = band.n;
+        const Real zero(0.0);
+        Real pivotal[kSlots][kWidth];
+        for (auto &pivotalRow : pivotal)
+        {
+            for (Real &value : pivotalRow)
+            {
+                value = zero;
+            }
+        }
+        Index below = 0;
+        for (Index r = 0; r < n; ++r)
+        {
+            const Index rowSlot = r % kSlots;
+            Real row[kRow];
+            for (int c = 0; c < kRow; ++c)
+            {
+                row[c] = c < kWidth ? Real(entry(band, r, c)) : zero;
+            }
+            row[H] = Real(band.d[r]) - x;
+            Real *pivots[H];
+            bool negativeRatio = false;
+            for (int k = 0; k < H; ++k)
+            {
+                pivots[k] = pivotal[(rowSlot + 1 + k) % kSlots];
+                negativeRatio = negativeRatio != (pivots[k][0] < zero);
+            }
+            for (int k = 0; k < H; ++k)
+            {
+                if (r < H - k)
+                {
+                    continue;
+                }
+                Real *pivot = pivots[k];
+                const bool exchange = magnitude(row[k]) > magnitude(pivot[0]);
+                for (int c = 0; c < kWidth; ++c)
+                {
+                    const Real larger = exchange ? row[k + c] : pivot[c];
+                    row[k + c] = exchange ? pivot[c] : row[k + c];
+                    pivot[c] = larger;
+                }
+                negativeRatio = negativeRatio != exchange;
+                if (!(pivot[0] == zero))
+                {
+                    const Real m = row[k] / pivot[0];
+                    for (int c = 1; c < kWidth; ++c)
+                    {
+                        row[k + c] = row[k + c] - m * pivot[c];
+                    }
+                }
+            }
+            if (row[H] == zero)
+            {
+                row[H] = pivmin;
+            }
+            bool newSigns = false;
+            for (int k = 0; k < H; ++k)
+            {
+                newSigns = newSigns != (pivots[k][0] < zero);
+            }
+            negativeRatio = (negativeRatio != newSigns) != (row[H] < zero);
+            below += negativeRatio ? 1 : 0;
+            Real *current = pivotal[rowSlot];
+            for (int c = 0; c < kWidth; ++c)
+            {
+                current[c] = row[H + c];
+            }
+        }
+        return below;
+    }
+
+    /// BandKernels<H>::countBatch before R3: interleaved where kBatchPays, verbatim.
+    template <class Real, int W>
+    static void countBatch(const SymmetricBand<H> &band, const Real *x, const Real &pivmin, Index *below)
+    {
+        if constexpr (!kBatchPays)
+        {
+            for (int s = 0; s < W; ++s)
+            {
+                below[s] = count<Real>(band, x[s], pivmin);
+            }
+        }
+        else
+        {
+        const Index n = band.n;
+        const Real zero(0.0);
+        // The pivotal rows r-H .. r, at index (row mod (H + 1)); entry c for shift s at [c][s]; zero before
+        // row 0.
+        Real pivotal[kSlots][kWidth][W];
+        for (auto &pivotalRow : pivotal)
+        {
+            for (auto &value : pivotalRow)
+            {
+                for (Real &shift : value)
+                {
+                    shift = zero;
+                }
+            }
+        }
+        Index counts[W] = {};
+        for (Index r = 0; r < n; ++r)
+        {
+            // The pivotal rows r-H .. r-1, at index (row mod (H + 1)).
+            Real (*pivots[H])[W];
+            for (int k = 0; k < H; ++k)
+            {
+                pivots[k] = pivotal[(r + 1 + k) % kSlots];
+            }
+            // Row r of T - x_s I, columns r-H .. r+2H (the last H are fill-in), and whether
+            // det_r / det_{r-1} < 0, first the old pivots' signs. As an int, 1 or 0, changed by
+            // ^= static_cast<int>(...): GCC 13 does not vectorise the loops with a bool, nor with
+            // ^= (exchange ? 1 : 0) (benchmark_count shows it).
+            Real entries[kWidth];
+            for (int c = 0; c < kWidth; ++c)
+            {
+                entries[c] = Real(entry(band, r, c));
+            }
+            Real row[kRow][W];
+            int negativeRatio[W];
+            for (int s = 0; s < W; ++s)
+            {
+                for (int c = 0; c < kRow; ++c)
+                {
+                    row[c][s] = c < kWidth ? (c == H ? entries[c] - x[s] : entries[c]) : zero;
+                }
+                int parity = 0;
+                for (int k = 0; k < H; ++k)
+                {
+                    parity ^= static_cast<int>(pivots[k][0][s] < zero);
+                }
+                negativeRatio[s] = parity;
+            }
+
+            // Eliminate the entry in column r-H+k (row[k]) against pivotal row r-H+k, k = 0 .. H-1.
+            for (int k = 0; k < H; ++k)
+            {
+                if (r < H - k)
+                {
+                    continue;
+                }
+                Real (*pivot)[W] = pivots[k];
+                for (int s = 0; s < W; ++s)
+                {
+                    // After the exchange: the pivotal row, and row r (entries from column r-H+k on).
+                    const bool exchange = magnitude(row[k][s]) > magnitude(pivot[0][s]);
+                    Real larger[kWidth];
+                    Real smaller[kWidth];
+                    for (int c = 0; c < kWidth; ++c)
+                    {
+                        const Real rowEntry = row[k + c][s];
+                        const Real pivotEntry = pivot[c][s];
+                        larger[c] = exchange ? rowEntry : pivotEntry;
+                        smaller[c] = exchange ? pivotEntry : rowEntry;
+                    }
+                    negativeRatio[s] ^= static_cast<int>(exchange);
+                    const bool nonzero = !(larger[0] == zero);
+                    const Real m = nonzero ? smaller[0] / larger[0] : zero;
+                    row[k][s] = smaller[0];
+                    for (int c = 1; c < kWidth; ++c)
+                    {
+                        const Real eliminated = smaller[c] - m * larger[c];
+                        row[k + c][s] = nonzero ? eliminated : smaller[c];
+                    }
+                    for (int c = 0; c < kWidth; ++c)
+                    {
+                        pivot[c][s] = larger[c];
+                    }
+                }
+            }
+
+            Real (*current)[W] = pivotal[r % kSlots];
+            for (int s = 0; s < W; ++s)
+            {
+                row[H][s] = row[H][s] == zero ? pivmin : row[H][s];
+                int oldSigns = 0;
+                for (int k = 0; k < H; ++k)
+                {
+                    oldSigns ^= static_cast<int>(pivots[k][0][s] < zero);
+                }
+                const int newSign = row[H][s] < zero;
+                counts[s] += (negativeRatio[s] ^ oldSigns) ^ newSign;
+                for (int c = 0; c < kWidth; ++c)
+                {
+                    current[c][s] = row[H + c][s];
+                }
+            }
+        }
+        for (int s = 0; s < W; ++s)
+        {
+            below[s] = counts[s];
+        }
+        }
+    }
+};
+
+// --------------------------------------------------------------------------
 // Test matrices
 // --------------------------------------------------------------------------
 
@@ -544,7 +782,7 @@ struct SearchResult
 {
     long shifts = 0;
     long wrong[3] = {0, 0, 0};  // retraction: double, double-double, quad-double
-    long library[2] = {0, 0};   // library: double, quad-double
+    long former[2] = {0, 0};    // the former count: double, quad-double
 };
 
 template <int H>
@@ -581,9 +819,9 @@ static SearchResult search(int trials)
             result.wrong[0] += outside(RetractionCount<H>::template count<double>(band, x)) ? 1 : 0;
             result.wrong[1] += outside(RetractionCount<H>::template count<DoubleDouble>(band, DoubleDouble(x))) ? 1 : 0;
             result.wrong[2] += outside(RetractionCount<H>::template count<QuadDouble>(band, QuadDouble(x))) ? 1 : 0;
-            result.library[0] += outside(BandKernels<H>::template count<double>(band, x, pivmin)) ? 1 : 0;
-            result.library[1] +=
-                outside(BandKernels<H>::template count<QuadDouble>(band, QuadDouble(x), QuadDouble(pivmin))) ? 1 : 0;
+            result.former[0] += outside(FormerCount<H>::template count<double>(band, x, pivmin)) ? 1 : 0;
+            result.former[1] +=
+                outside(FormerCount<H>::template count<QuadDouble>(band, QuadDouble(x), QuadDouble(pivmin))) ? 1 : 0;
         }
     }
     return result;
@@ -659,6 +897,16 @@ static void checkGenerated(Index n, int seeds)
                     }
                 }
                 worstRadius = std::max(worstRadius, radius(lambda, x, c[0]) / (0x1p-53 * norm));
+                const double pivmin = 1e-300;
+                const bool same =
+                    BandKernels<H>::template count<double>(band, x, pivmin) == c[0] &&
+                    BandKernels<H>::template count<DoubleDouble>(band, DoubleDouble(x), DoubleDouble(pivmin)) == c[1] &&
+                    BandKernels<H>::template count<QuadDouble>(band, QuadDouble(x), QuadDouble(pivmin)) == c[2];
+                if (!same)
+                {
+                    ++g_failures;
+                    std::printf("  FAILED: H = %d %s, x = %.17g: the library's count differs\n", H, kKinds[kind], x);
+                }
             }
         }
     }
@@ -694,7 +942,7 @@ static double timePerCall(Work &&work)
     return best;
 }
 
-/// ns per row and shift: retraction and library in double, double-double, quad-double; 2x2 pivots and retractions
+/// ns per row and shift: retraction and the former count in double, double-double, quad-double; 2x2 pivots and retractions
 /// per row.
 template <int H>
 static void timeCounts(Index n, int kind, bool doubleOnly)
@@ -729,7 +977,7 @@ static void timeCounts(Index n, int kind, bool doubleOnly)
             Index sum = 0;
             for (const double x : xs)
             {
-                sum += BandKernels<H>::template count<Real>(band, Real(x), Real(1e-300));
+                sum += FormerCount<H>::template count<Real>(band, Real(x), Real(1e-300));
             }
             g_sink = sum;
         });
@@ -738,15 +986,15 @@ static void timeCounts(Index n, int kind, bool doubleOnly)
     const auto [rd, ld] = timeBoth(0.0);
     std::printf("  H = %2d %-6s n = %7ld: double %7.1f / %7.1f (%.2f)", H, kKinds[kind], static_cast<long>(n), rd, ld,
                 rd / ld);
-    if constexpr (BandKernels<H>::kBatchPays)  // BI2's bisection uses the batched count here
+    if constexpr (FormerCount<H>::kBatchPays)  // BI2's bisection uses the batched count here
     {
         const double batch = timePerCall([&] {
                                  Index counted[8];
-                                 BandKernels<H>::template countBatch<double, 8>(band, xs.data(), 1e-300, counted);
+                                 FormerCount<H>::template countBatch<double, 8>(band, xs.data(), 1e-300, counted);
                                  g_sink = counted[0];
                              }) *
                              per;
-        std::printf(" [library countBatch x8 %.1f (%.2f)]", batch, rd / batch);
+        std::printf(" [former countBatch x8 %.1f (%.2f)]", batch, rd / batch);
     }
     if (!doubleOnly)
     {
@@ -779,9 +1027,9 @@ static void runAll(bool quick, Index large, std::integer_sequence<int, Hs...>)
         }
         const int trials = scale * std::max(25, 1500 / (H * H / 4 + 1));
         const SearchResult r = search<H>(trials);
-        std::printf("  H = %2d: %6ld shifts, retraction %ld / %ld / %ld (double / dd / qd), library %ld / %ld (double / "
+        std::printf("  H = %2d: %6ld shifts, retraction %ld / %ld / %ld (double / dd / qd), former %ld / %ld (double / "
                     "qd)\n",
-                    H, r.shifts, r.wrong[0], r.wrong[1], r.wrong[2], r.library[0], r.library[1]);
+                    H, r.shifts, r.wrong[0], r.wrong[1], r.wrong[2], r.former[0], r.former[1]);
         g_failures += static_cast<int>(r.wrong[0] + r.wrong[1] + r.wrong[2]);
     };
     (searchOne(std::integral_constant<int, Hs>{}), ...);
@@ -797,7 +1045,7 @@ static void runAll(bool quick, Index large, std::integer_sequence<int, Hs...>)
     (generatedOne(std::integral_constant<int, Hs>{}), ...);
     std::printf("%s (%d failures)\n", g_failures == 0 ? "All checks passed" : "CHECKS FAILED", g_failures);
 
-    std::printf("Timing: ns per row and shift, retraction / library (ratio)\n");
+    std::printf("Timing: ns per row and shift, retraction / former count (ratio)\n");
     auto timeOne = [&](auto hc) {
         constexpr int H = decltype(hc)::value;
         if (!selected(H))

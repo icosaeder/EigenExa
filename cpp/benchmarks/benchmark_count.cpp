@@ -20,8 +20,9 @@
  * = element(i + k, i) (for h = 2 the T before N6b2b); the shifts are spread
  * over [-r, r), r = 3 sqrt((2h + 1) / 5) (3 for h = 2), where most of T's
  * eigenvalues lie. The kernels take turns measurement by measurement, so
- * that drift affects all of them alike. From h = 6 on countBatch counts one
- * shift after the other (BandKernels<H>::kBatchPays).
+ * that drift affects all of them alike. Since N6b2c R3 (the count by the
+ * retraction algorithm) countBatch counts one shift after the other for
+ * every h (before: from h = 6 on).
  *
  * Output: one line per kernel, then
  *   RESULT n=4000 h=2 shifts=512 plain_ns=13.0 batch2_ns=... batch4_ns=... batch8_ns=... differ=0

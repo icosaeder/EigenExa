@@ -2077,7 +2077,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           double-double counts, or drop large h in N6c).
         - *Reviewed (Kon): OK. Decided: alpha = 0.6404 (Bunch-Kaufman's),
           for its smaller growth; large h decided on R3's results.*
-      - **R2** *(done; for Kon's review)*:
+      - **R2** *(done)*:
         `prototype/bench/retraction_count.cpp`, `RetractionCount<H>::count`
         on `SymmetricBand<H>` in double, double-double and quad-double
         (build and run in its header; `-DRETRACTION_CHECKS` checks every
@@ -2150,6 +2150,56 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           algorithm D on a pentadiagonal matrix, which never retracts).
           With clang (the sandbox) the library's batch at H = 2 gains less
           (12.1 against the retraction's 17.1).
+        - *Reviewed (Kon): OK. Decided: the plain retraction count for every
+          h, no batched form and no special H = 2 kernel for now; the aim
+          is a larger h (about 16) in the end, where the H = 2 path is not
+          needed. Bunch-Kaufman's algorithm D for H = 2 only if larger h
+          fails and BI2 goes back to pentadiagonal T.*
+      - R3 in three steps: **R3a** the count in the library, the
+        signatures unchanged (countBatch one shift after the other, pivmin
+        ignored by the counts); **R3b** the signatures and BI2 without the
+        batches (count without pivmin, countBatch, `kCountBatch` and the
+        batched statistics removed); **R3c** N6b2c's tests (h > 2 in the
+        stage), their CTests, and the measurements.
+      - **R3a** *(done; for Kon's review)*: the retraction count in the
+        library.
+        - `src/BandKernels.hpp`: `count` is the retraction count of R2
+          (the same code: `Window`, `pivot1`, `pivot2`, `interchange`,
+          `congruence`, `kAlpha`; `pivmin` unnamed and unused, kept until
+          R3b); `countBatch` calls `count` shift by shift for every H (the
+          interleaved branch removed: it gave the former count's counts),
+          `kBatchPays` removed; `eliminate` and `factorise` unchanged (the
+          count they return is the former one, used by nothing but the
+          tests' comparisons of the dispatch); the file comment describes
+          the count, its backward error (R1) and its cost (R2).
+        - `tests/test_band_kernels.cpp`: check 1c, counts at singular
+          leading minors: per H 120 integer bands with entries in {-1, 0,
+          1} from the hash (40 for H > 8; n = 3 .. 40) at the shifts -4 ..
+          4, and the zero-diagonal ones bands of n = 64 and 200 at -1, 0,
+          1; every count in the three types between the eigenvalues below
+          x -+ 1e-9 ||T|| (DSYEVD). Checks 1, 1b, 5 unchanged (countBatch
+          against count holds trivially now).
+        - `prototype/bench/retraction_count.cpp`: the former count (single
+          and batched, verbatim) as `FormerCount<H>`, so the comparison
+          stays reproducible; check 3, the library's count equal to the
+          probe's bit for bit (in the three types, at every shift on an
+          eigenvalue of check 2). `band_kernels.cpp`: check 1 without count
+          and countBatch (its own count stays the elimination's).
+          `batch_variants.cpp`: "current" is the former batched code (the
+          same as "held copy").
+        - Comments: `BisectAndInvIter.hpp` (`kCountBatch`),
+          `benchmark_count.cpp` (countBatch one shift after the other).
+        - Results (the sandbox, GCC 13): all 165 tests pass
+          (`band_kernels.narrow` 2.7 minutes, `.wide` 6.1). Check 1c with
+          the former count (the test compiled against the old header): 6
+          failed checks, at H = 2, 3, 4, 6, all on the zero-diagonal ones
+          bands. The solver's digests (the five cases of N6b1): the
+          eigenvalues' (`digest_w`) the same bits as before, the vectors'
+          (`digest_z`) changed, as expected (the brackets, and so the
+          starting shifts of inverse iteration, differ in the last bits):
+          n = 1500 np 1 0a3d51f2f18c29fa, np 4 bdf098a99ac7573c; 1200
+          degenerate 2fb6c8941bb20748, cluster_1e-14 b7969c9bcd7f1758; 900
+          double 2a992d6215b1b4d3.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

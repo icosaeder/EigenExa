@@ -9,8 +9,10 @@
 //   original  PentadiagonalKernels::countBatch before N6b1 (two named
 //             pointers to the pivotal rows r-2, r-1; the signs as
 //             (a < 0) != (b < 0));
-//   current   BandKernels<2>::countBatch (src/BandKernels.hpp): an array of
-//             H pointers, the signs as an int parity (^=);
+//   current   BandKernels<2>::countBatch (src/BandKernels.hpp) up to N6b2c
+//             R2: an array of H pointers, the signs as an int parity (^=);
+//             since R3 (the library counts by the retraction algorithm) the
+//             same code as "held copy";
 //   chain     as current, the signs as a chain of != on bools, in the old
 //             order (for H = 2 the old expression);
 //   inline    as chain, without the pointer array: the pivotal rows indexed
@@ -997,7 +999,9 @@ using Kernel = void (*)(const SymmetricBand<2> &, const double *, const double &
 template <int W>
 static void current(const SymmetricBand<2> &band, const double *x, const double &pivmin, Index *below)
 {
-    BandKernels<2>::countBatch<double, W>(band, x, pivmin, below);
+    // Since N6b2c R3 BandKernels<2>::countBatch is the retraction count, one shift after the other; "current" is
+    // its batched branch up to then, which "held copy" holds verbatim.
+    CopyHolder<2>::countBatch<W>(band, x, pivmin, below);
 }
 
 struct Variant
