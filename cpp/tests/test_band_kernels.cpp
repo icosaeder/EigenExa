@@ -270,8 +270,8 @@ private:
         for (int k = 0; k < H; ++k)
         {
             band.o[static_cast<std::size_t>(k)] =
-                k == 0 ? pentadiagonal.e
-                       : k == 1 ? pentadiagonal.f : std::vector<double>(static_cast<std::size_t>(band.n), 0.0);
+                k < pentadiagonal.h ? pentadiagonal.o[static_cast<std::size_t>(k)]
+                                    : std::vector<double>(static_cast<std::size_t>(band.n), 0.0);
         }
         return withOwnEigenvalues(band);
     }

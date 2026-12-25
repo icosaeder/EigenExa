@@ -251,8 +251,8 @@ private:
         for (Index i = 0; i < n; ++i)
         {
             data[static_cast<std::size_t>(i)] = band.d[static_cast<std::size_t>(i)];
-            data[static_cast<std::size_t>(n + i)] = band.e[static_cast<std::size_t>(i)];
-            data[static_cast<std::size_t>(2 * n + i)] = band.f[static_cast<std::size_t>(i)];
+            data[static_cast<std::size_t>(n + i)] = band.o[0][static_cast<std::size_t>(i)];
+            data[static_cast<std::size_t>(2 * n + i)] = band.o[1][static_cast<std::size_t>(i)];
             data[static_cast<std::size_t>(3 * n + i)] = band.lambda[static_cast<std::size_t>(i)];
         }
         const std::string path = exportName(directory, band.name, n);

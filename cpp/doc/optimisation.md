@@ -1919,8 +1919,8 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
       - Unchanged results: the solver's digests (`benchmark_solver
         --digest`, BI2, the five cases of N6b1) the same bits as before.
       - *Reviewed (Kon): OK, all tests pass. Committed.*
-    - **N6b2c** *(in progress)*: the stage's tests for h > 2. Stopped by a
-      finding that concerns every h, h = 2 included.
+    - **N6b2c** *(done with R3c, for Kon's review)*: the stage's tests for
+      h > 2. Stopped by a finding that concerns every h, h = 2 included.
       - Finding: the count is not backward stable for the inertia. The
         stage's tests (generated bands of `TestBands::direct` for every h
         of the list) pass except the "zero diagonal" band (all couplings
@@ -2222,7 +2222,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           Committed. benchmark_count on Varuna (icpx), h = 2: the count 13.3
           ns per row and shift, countBatch the same for every W (one shift
           after the other), as expected after R3a.*
-      - **R3b** *(done; for Kon's review)*: the interface without the
+      - **R3b** *(done)*: the interface without the
         batched count (scope confirmed by Kon).
         - `src/BandKernels.hpp`: `count(band, x)` without pivmin (in
           `BandKernels<H>` and `BandDispatch`); `countBatch` removed from
@@ -2263,6 +2263,56 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           h = 2 17.0 ns, below = 1013007; h = 8 37.2 ns, below = 1011599.
         - `prototype/bench/retraction_count.cpp`: check 3 without pivmin.
         - Results the same bits: the solver's digests equal R3a's.
+        - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
+          Committed.*
+      - **R3c** *(done; for Kon's review)*: N6b2c's tests of the stage for
+        h > 2 (the changes made before the finding, brought onto R3b).
+        - `tests/support/TestBands.hpp/.cpp`: `Band` of any h (`h`, `d`,
+          `o[k-1][i] = T(i, i+k)` in place of e, f; `view()` for any h;
+          `subdiagonals()` for the D&C checks h = 2). `direct(kind, n, h =
+          2)`: the ten kinds with their couplings on all h off-diagonals
+          (random T(i, i+k) = element(i, i+k); tridiagonal: only k = 1;
+          split: zero where a leaf of 64 rows ends after one of the rows i
+          .. i+k-1; deflating, clustered: scaled as before; glued: 1e-8 for
+          every coupling across a block's end, `i % 21 + k >= 21`; identity;
+          zero diagonal with couplings 1; sawtooth and dimerised:
+          `withUnitCouplings(name, d, h)`, for h > 2 all h off-diagonals 1),
+          named ", h = h" for h > 2. For h = 2 the matrices before, bit for
+          bit. `reduce` gives h = 2; `dense` any h.
+        - `tests/test_bisect_and_inv_iter.cpp`: "--wide": the direct T of
+          every supported h > 2 (`SupportedHalfBandwidths`) instead of those
+          of h = 2, n = 1, 2, 3, 7, 64, 200, both grid orders, all checks of
+          the stage (splitting, the bisection's certified, narrow, ordered
+          brackets and their distance to B's eigenvalues by double-double
+          counts and to LAPACK's, grouping, the separated vectors, both
+          paths of the groups and 212 bits for all, the same bits on one
+          process with one thread) but those that need h = 2 (round sizes,
+          constructed and random brackets of S3, the moves over several
+          rounds, the D&C); the time per h printed. In both modes the new
+          splitting cases of h = 3 and 8. Without "--wide" the output is
+          the same as before, digests included.
+          `tests/test_band_kernels.cpp` and `test_band_eigensolver.cpp`:
+          TestBands' o in place of e, f.
+        - `tests/CMakeLists.txt`: `bisect_and_inv_iter.wide.np1` (one
+          thread; TIMEOUT 1800) and `bisect_and_inv_iter.wide.np6.threads2`
+          (TIMEOUT 3600).
+        - Results (the sandbox, GCC 13, one process, one thread; 586 s): all
+          checks pass, also the zero-diagonal ones bands that failed before
+          R3. 960 cases, 44320 eigenvalues: brackets at most 2 eps ||B||
+          wide and within 2 eps ||B|| of B's eigenvalues (double-double
+          counts; bounds 2), LAPACK's eigenvalues within 35 eps ||T|| of
+          their brackets (bound 64); separated vectors: residual 8.4e-17,
+          pairs 1.6e-16; groups on the paths chosen: residual 3.3e-16,
+          pairs 4.0e-16, eigenvalue error 0.13 times the tolerance; all in
+          212 bits: 8.4e-17, 1.6e-16 (154 vectors by Rayleigh quotient
+          iteration, 242 positions to the safety net, none not converged).
+          The precision constants (`kGroupGap`, `kRayleighResidual`,
+          `kIsolationLimit`) need no change. Time per h: 13.5, 14.7, 22.8,
+          30.0, 46.9, 76.0, 148.4, 233.7 s for h = 3 .. 32. On two
+          processes (one thread each, 565 s): all checks pass, and the digest
+          of Z and w of the direct T is the same as on one,
+          def91efe47ac7785. The run on six processes with two threads each
+          (the new CTest) is left to Kon's machines.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

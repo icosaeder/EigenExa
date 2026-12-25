@@ -1,6 +1,6 @@
 /**
  * @file TestBands.cpp
- * @brief Pentadiagonal test matrices T with reference eigenvalues (see TestBands.hpp).
+ * @brief Band test matrices T with reference eigenvalues (see TestBands.hpp).
  */
 #include "TestBands.hpp"
 
@@ -23,11 +23,12 @@ namespace EigenExa::Testing
 
 std::vector<double> TestBands::Band::subdiagonals(Index lde) const
 {
+    Checks::check(h == 2, name + ": the D&C's subdiagonals of a band with h = " + std::to_string(h));
     std::vector<double> result(static_cast<std::size_t>(2 * lde), 0.0);
-    for (Index i = 0; i < n; ++i)
+    for (Index i = 0; i < n && h == 2; ++i)
     {
-        result[static_cast<std::size_t>(i)] = e[static_cast<std::size_t>(i)];
-        result[static_cast<std::size_t>(lde + i)] = f[static_cast<std::size_t>(i)];
+        result[static_cast<std::size_t>(i)] = o[0][static_cast<std::size_t>(i)];
+        result[static_cast<std::size_t>(lde + i)] = o[1][static_cast<std::size_t>(i)];
     }
     return result;
 }
@@ -69,18 +70,26 @@ std::vector<double> TestBands::dimerisedDiagonal(Index peaks, bool fallingEnd)
     return d;
 }
 
-TestBands::Band TestBands::withUnitCouplings(const std::string &name, const std::vector<double> &d)
+TestBands::Band TestBands::withUnitCouplings(const std::string &name, const std::vector<double> &d, int h)
 {
     Band band;
     band.name = name;
     band.n = static_cast<Index>(d.size());
+    band.h = h;
     band.d = d;
-    band.e.assign(d.size(), 1.0);
-    if (!d.empty())
+    band.o.assign(static_cast<std::size_t>(h), std::vector<double>(d.size(), 0.0));
+    for (int k = 1; k <= h; ++k)
     {
-        band.e.back() = 0.0;
+        if (h == 2 && k == 2)
+        {
+            continue;  // the tridiagonal W+ (f = 0)
+        }
+        std::vector<double> &diagonal = band.o[static_cast<std::size_t>(k - 1)];
+        for (std::size_t i = 0, end = d.size(); i + static_cast<std::size_t>(k) < end; ++i)
+        {
+            diagonal[i] = 1.0;
+        }
     }
-    band.f.assign(d.size(), 0.0);
     band.lambda = eigenvalues(band);
     return band;
 }
@@ -100,8 +109,9 @@ TestBands::Band TestBands::dimerised(Index peaks)
     return withUnitCouplings("dimerised " + std::to_string(peaks) + " peaks", dimerisedDiagonal(peaks, true));
 }
 
-TestBands::Band TestBands::direct(const std::string &kind, Index n)
+TestBands::Band TestBands::direct(const std::string &kind, Index n, int h)
 {
+    const std::string name = h == 2 ? kind : kind + ", h = " + std::to_string(h);
     if (kind == "sawtooth" || kind == "dimerised")
     {
         std::vector<double> d;
@@ -118,74 +128,77 @@ TestBands::Band TestBands::direct(const std::string &kind, Index n)
             d = dimerisedDiagonal(n / 45 + 2, false);
             d.resize(static_cast<std::size_t>(n));
         }
-        return withUnitCouplings(kind, d);
+        return withUnitCouplings(name, d, h);
     }
     constexpr std::uint64_t kSeed = 2;
     constexpr Index kLeaf = 64;   // the D&C's leaf size
     constexpr Index kGlued = 21;  // block of the glued kind
     Band band;
-    band.name = kind;
+    band.name = name;
     band.n = n;
+    band.h = h;
     band.d.assign(static_cast<std::size_t>(n), 0.0);
-    band.e.assign(static_cast<std::size_t>(n), 0.0);
-    band.f.assign(static_cast<std::size_t>(n), 0.0);
+    band.o.assign(static_cast<std::size_t>(h), std::vector<double>(static_cast<std::size_t>(n), 0.0));
     for (Index i = 0; i < n; ++i)
     {
         double d = TestMatrix::element(kSeed, i, i);
-        double first = i + 1 < n ? TestMatrix::element(kSeed, i, i + 1) : 0.0;
-        double second = i + 2 < n ? TestMatrix::element(kSeed, i, i + 2) : 0.0;
-        if (kind == "tridiagonal")
-        {
-            second = 0.0;
-        }
-        else if (kind == "split")
-        {
-            if ((i + 1) % kLeaf == 0)
-            {
-                first = second = 0.0;
-            }
-            if ((i + 2) % kLeaf == 0)
-            {
-                second = 0.0;
-            }
-        }
-        else if (kind == "deflating")
+        if (kind == "deflating" || kind == "identity")
         {
             d = 1.0;
-            first *= 1e-15;
-            second *= 1e-15;
         }
         else if (kind == "clustered")
         {
             d = std::floor(1.5 * d + 0.5);  // -1, 0 or 1
-            first *= 1e-10;
-            second *= 1e-10;
         }
         else if (kind == "glued")
         {
-            const Index position = i % kGlued;
-            d = static_cast<double>(std::abs(kGlued / 2 - position));
-            first = position == kGlued - 1 ? 1e-8 : 1.0;
-            second = position >= kGlued - 2 ? 1e-8 : 1.0;
-        }
-        else if (kind == "identity")
-        {
-            d = 1.0;
-            first = second = 0.0;
+            d = static_cast<double>(std::abs(kGlued / 2 - i % kGlued));
         }
         else if (kind == "zero diagonal")
         {
             d = 0.0;
-            first = second = 1.0;
         }
         band.d[static_cast<std::size_t>(i)] = d;
-        if (i + 1 < n)
+        for (int k = 1; k <= h && i + k < n; ++k)
         {
-            band.e[static_cast<std::size_t>(i)] = first;
-        }
-        if (i + 2 < n)
-        {
-            band.f[static_cast<std::size_t>(i)] = second;
+            double coupling = TestMatrix::element(kSeed, i, i + k);
+            // Whether T(i, i+k) couples across the end of a leaf (split) or of a block (glued) after row r,
+            // i <= r < i + k.
+            bool acrossLeaf = false;
+            for (Index r = i; r < i + k; ++r)
+            {
+                acrossLeaf = acrossLeaf || (r + 1) % kLeaf == 0;
+            }
+            const bool acrossBlock = i % kGlued + k >= kGlued;
+            if (kind == "tridiagonal" && k >= 2)
+            {
+                coupling = 0.0;
+            }
+            else if (kind == "split" && acrossLeaf)
+            {
+                coupling = 0.0;
+            }
+            else if (kind == "deflating")
+            {
+                coupling *= 1e-15;
+            }
+            else if (kind == "clustered")
+            {
+                coupling *= 1e-10;
+            }
+            else if (kind == "glued")
+            {
+                coupling = acrossBlock ? 1e-8 : 1.0;
+            }
+            else if (kind == "identity")
+            {
+                coupling = 0.0;
+            }
+            else if (kind == "zero diagonal")
+            {
+                coupling = 1.0;
+            }
+            band.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)] = coupling;
         }
     }
     band.lambda = eigenvalues(band);
@@ -206,15 +219,15 @@ TestBands::Band TestBands::reduce(const ProcessGrid &grid, Index n, std::vector<
         reduction.reduce(a.data(), ld, band.d.data(), e.data(), lde);
     }
     // As PentaSolver::solve: T(i, i+1) = e(i+1), T(i, i+2) = e(lde + i + 2).
-    band.e.assign(static_cast<std::size_t>(n), 0.0);
-    band.f.assign(static_cast<std::size_t>(n), 0.0);
+    band.h = 2;
+    band.o.assign(2, std::vector<double>(static_cast<std::size_t>(n), 0.0));
     for (Index i = 0; i + 1 < n; ++i)
     {
-        band.e[static_cast<std::size_t>(i)] = e[static_cast<std::size_t>(i + 1)];
+        band.o[0][static_cast<std::size_t>(i)] = e[static_cast<std::size_t>(i + 1)];
     }
     for (Index i = 0; i + 2 < n; ++i)
     {
-        band.f[static_cast<std::size_t>(i)] = e[static_cast<std::size_t>(lde + i + 2)];
+        band.o[1][static_cast<std::size_t>(i)] = e[static_cast<std::size_t>(lde + i + 2)];
     }
     return band;
 }
@@ -262,13 +275,9 @@ std::vector<double> TestBands::dense(const Band &band)
     for (Index i = 0; i < n; ++i)
     {
         at(i, i) = band.d[static_cast<std::size_t>(i)];
-        if (i + 1 < n)
+        for (int k = 1; k <= band.h && i + k < n; ++k)
         {
-            at(i, i + 1) = at(i + 1, i) = band.e[static_cast<std::size_t>(i)];
-        }
-        if (i + 2 < n)
-        {
-            at(i, i + 2) = at(i + 2, i) = band.f[static_cast<std::size_t>(i)];
+            at(i, i + k) = at(i + k, i) = band.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)];
         }
     }
     return t;

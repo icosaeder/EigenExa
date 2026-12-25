@@ -131,6 +131,18 @@ add_test(NAME bisect_and_inv_iter.np6.threads2
                  ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_bisect_and_inv_iter> ${MPIEXEC_POSTFLAGS})
 set_tests_properties(bisect_and_inv_iter.np6.threads2 PROPERTIES
     PROCESSORS 12 ENVIRONMENT "OMP_NUM_THREADS=2;OMP_WAIT_POLICY=passive" TIMEOUT 600)
+# The direct T of every supported h > 2 (--wide; N6b2c): one process with one thread, then six with two threads
+# each (minutes: 10 in the sandbox on one process).
+add_test(NAME bisect_and_inv_iter.wide.np1
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1
+                 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_bisect_and_inv_iter> ${MPIEXEC_POSTFLAGS} --wide)
+set_tests_properties(bisect_and_inv_iter.wide.np1 PROPERTIES
+    PROCESSORS 1 ENVIRONMENT "OMP_NUM_THREADS=1;OMP_WAIT_POLICY=passive" TIMEOUT 1800)
+add_test(NAME bisect_and_inv_iter.wide.np6.threads2
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 6
+                 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_bisect_and_inv_iter> ${MPIEXEC_POSTFLAGS} --wide)
+set_tests_properties(bisect_and_inv_iter.wide.np6.threads2 PROPERTIES
+    PROCESSORS 12 ENVIRONMENT "OMP_NUM_THREADS=2;OMP_WAIT_POLICY=passive" TIMEOUT 3600)
 
 # --- One dimension of a block-cyclic distribution (src/BlockCyclic.hpp;
 # roadmap step 5.1), against ScaLAPACK's index tools.

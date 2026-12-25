@@ -106,6 +106,14 @@
  * dimerised one's only after absorbing neighbours for its margin (Q24 (a));
  * the sub-groups found are printed. (Their isolation counts in quad-double far
  * below 2^-88 ||B||: minutes, not seconds.)
+ * With the argument "--wide" (N6b2c; CTests bisect_and_inv_iter.wide.np1 and
+ * .wide.np6.threads2): instead of the T of h = 2, the direct T of
+ * TestBands::direct for every supported h > 2 (the same ten kinds, their
+ * couplings spread over the h off-diagonals; TestBands.cpp) for the same n,
+ * with all checks above but those that need T of h = 2 (the round sizes, the
+ * constructed and random brackets of S3, the moves over several rounds, and
+ * the D&C, which solves only pentadiagonal T); the splitting cases of h = 3
+ * and 8 run in both modes. Rank 0 also prints the time per h.
  * At n = 200 (grid order C) the D&C runs on the same T (on one process),
  * measured the same way over all its vectors, for the table of rank 0; the
  * work of the 212-bit path per vector is summed over all T and printed.
@@ -132,12 +140,14 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace EigenExa::Testing
@@ -238,6 +248,7 @@ private:
     /// The digests of Z and w of the direct T, paths free, both grid orders (S10b): the same on every grid.
     static std::uint64_t m_digest;
     static bool m_adversarial;  ///< "--adversarial": the whole adversarial matrices only
+    static bool m_wide;         ///< "--wide": the direct T of every supported h > 2 only (N6b2c)
 
     static std::string format(const char *pattern, double value)
     {
@@ -335,15 +346,24 @@ public:
     static void checkSplitCase(const std::string &name, const std::vector<double> &d, const std::vector<double> &e,
                                const std::vector<double> &f, const std::string &expected)
     {
+        checkSplitCase(name, d, {e, f}, expected);
+    }
+
+    /// The same for a T of half-bandwidth o.size() (o[k-1][i] = T(i, i+k); zero-padded).
+    static void checkSplitCase(const std::string &name, const std::vector<double> &d,
+                               const std::vector<std::vector<double>> &o, const std::string &expected)
+    {
         const ProcessGrid alone(MPI_COMM_SELF, GridOrder::ColumnMajor);
         const Index n = static_cast<Index>(d.size());
         BisectAndInvIterTest stage(alone, n);
         EigenExa::Band band;
         band.n = n;
-        band.h = 2;
+        band.h = static_cast<int>(o.size());
         band.d = d.data();
-        band.o[0] = e.data();
-        band.o[1] = f.data();
+        for (std::size_t k = 0, end = o.size(); k < end; ++k)
+        {
+            band.o[k] = o[k].data();
+        }
         stage.split(band);
         std::string sizes;
         for (const Block &block : stage.m_blocks)
@@ -366,6 +386,24 @@ public:
         checkSplitCase("f on the left", {1, 1, 1, 1}, {0.5, 0, 0.5, 0}, {0.25, 0, 0, 0}, "4");
         checkSplitCase("f on the right", {1, 1, 1, 1}, {0.5, 0, 0.5, 0}, {0, 0.25, 0, 0}, "4");
         checkSplitCase("no f", {1, 1, 1, 1}, {0.5, 0, 0.5, 0}, {0, 0, 0, 0}, "2 2");
+        // h = 3 (N6b2c): rows 0 .. 5, T(i, i+1) and T(i, i+2) zero across the cut after row 2; T(i, i+3) of the
+        // rows 0, 1 or 2 couples across it alone (no cut), and without them the cut holds.
+        const std::vector<double> d6 = {1, 1, 1, 1, 1, 1};
+        const std::vector<double> e6 = {0.5, 0.5, 0, 0.5, 0.5, 0};
+        const std::vector<double> f6 = {0.25, 0, 0, 0.25, 0, 0};
+        for (Index row = 0; row < 3; ++row)
+        {
+            std::vector<double> g6(6, 0.0);
+            g6[static_cast<std::size_t>(row)] = 0.125;
+            checkSplitCase("h = 3, T(" + std::to_string(row) + ", " + std::to_string(row + 3) + ") alone", d6,
+                           {e6, f6, g6}, "6");
+        }
+        checkSplitCase("h = 3, no coupling across", d6, {e6, f6, std::vector<double>(6, 0.0)}, "3 3");
+        // h = 8: the identity (blocks of one row), and one coupling T(0, 8) across every cut: one block.
+        std::vector<std::vector<double>> o9(8, std::vector<double>(9, 0.0));
+        checkSplitCase("h = 8, identity", std::vector<double>(9, 1.0), o9, "1 1 1 1 1 1 1 1 1");
+        o9[7][0] = 0.5;
+        checkSplitCase("h = 8, T(0, 8) alone", std::vector<double>(9, 1.0), o9, "9");
         checkSplitCase("n = 1", {3}, {0}, {0}, "1");
         checkSplitCase("n = 0", {}, {}, {}, "");
     }
@@ -1006,7 +1044,10 @@ public:
         checkVectors(grid, stage, band, where + ", all groups in 212 bits", false, accuracy);
         if (band.n == 200 && grid.order() == GridOrder::ColumnMajor)
         {
-            measureDivideAndConquer(band, accuracy.residualDC, accuracy.pairDC);
+            if (band.h == 2)
+            {
+                measureDivideAndConquer(band, accuracy.residualDC, accuracy.pairDC);  // the D&C: h = 2 only
+            }
             m_accuracy[band.name] = accuracy;
         }
     }
@@ -1214,6 +1255,38 @@ public:
         }
     }
 
+    /// Every T of size @p n and half-bandwidth @p h (2: TestBands::all; else the direct kinds) on both grid orders.
+    static void checkBands(int h, Index n)
+    {
+        const ProcessGrid alone(MPI_COMM_SELF, GridOrder::ColumnMajor);
+        std::vector<Band> bands;
+        if (h == 2)
+        {
+            for (const Band &band : TestBands::all(alone, n))
+            {
+                // T's own eigenvalues: those of A differ by the reduction's rounding errors.
+                bands.push_back(withOwnEigenvalues(band));
+            }
+        }
+        else
+        {
+            for (const std::string &kind : TestBands::directKinds())
+            {
+                bands.push_back(TestBands::direct(kind, n, h));
+            }
+        }
+        for (const GridOrder order : {GridOrder::ColumnMajor, GridOrder::RowMajor})
+        {
+            const ProcessGrid grid(MPI_COMM_WORLD, order);
+            for (const Band &band : bands)
+            {
+                const std::string where = band.name + ", n = " + std::to_string(n) + ", grid order " +
+                                          (order == GridOrder::ColumnMajor ? "C" : "R");
+                checkBand(grid, band, where);
+            }
+        }
+    }
+
     /// Runs all checks; returns the exit code.
     static int run(int argc, char **argv)
     {
@@ -1223,6 +1296,7 @@ public:
         for (int i = 1; i < argc; ++i)
         {
             m_adversarial = m_adversarial || std::strcmp(argv[i], "--adversarial") == 0;
+            m_wide = m_wide || std::strcmp(argv[i], "--wide") == 0;
         }
         if (m_adversarial)
         {
@@ -1235,36 +1309,39 @@ public:
         }
         else
         {
-            const ProcessGrid alone(MPI_COMM_SELF, GridOrder::ColumnMajor);
-            for (const Index n : {1, 2, 3, 7, 64, 200})
+            // The half-bandwidths: 2 (all T of TestBands), or with "--wide" every supported h > 2 (the direct T).
+            std::vector<int> heights;
+            []<int... Hs>(std::vector<int> &list, std::integer_sequence<int, Hs...>) {
+                (list.push_back(Hs), ...);
+            }(heights, SupportedHalfBandwidths{});
+            std::erase_if(heights, [](int h) { return m_wide ? h == 2 : h != 2; });
+            for (const int h : heights)
             {
-                std::vector<Band> bands;
-                for (const Band &band : TestBands::all(alone, n))
+                const auto start = std::chrono::steady_clock::now();
+                for (const Index n : {1, 2, 3, 7, 64, 200})
                 {
-                    // T's own eigenvalues: those of A differ by the reduction's rounding errors.
-                    bands.push_back(withOwnEigenvalues(band));
+                    checkBands(h, n);
                 }
-                for (const GridOrder order : {GridOrder::ColumnMajor, GridOrder::RowMajor})
+                if (m_wide && m_rank == 0)
                 {
-                    const ProcessGrid grid(MPI_COMM_WORLD, order);
-                    for (const Band &band : bands)
-                    {
-                        const std::string where = band.name + ", n = " + std::to_string(n) + ", grid order " +
-                                                  (order == GridOrder::ColumnMajor ? "C" : "R");
-                        checkBand(grid, band, where);
-                    }
+                    const std::chrono::duration<double> seconds = std::chrono::steady_clock::now() - start;
+                    std::printf("h = %d: %.1f s\n", h, seconds.count());
                 }
             }
             checkSplitCases();
-            checkRoundBatchSizes();
-            checkConstructedCases();
-            checkRandomBrackets();
+            if (!m_wide)
+            {
+                checkRoundBatchSizes();
+                checkConstructedCases();
+                checkRandomBrackets();
+            }
             Checks::check(m_rank != 0 || m_worst.sharedCounts > 0,
                           "no count of the isolations taken from a shared memo (rank 0 checks the memo)");
             // The moves of S10b happen on their own (blocks with eigenvalues within a few eps ||T||: deflating,
-            // reduced rank 1); they must have run over several rounds, or the test no longer covers them.
-            Checks::check(m_worst.orderRounds >= 2, "the moves into the order of the eigenvalues not exercised over "
-                                                    "several rounds");
+            // reduced rank 1); they must have run over several rounds, or the test no longer covers them (the
+            // T of h = 2; the direct T of "--wide" do not need them).
+            Checks::check(m_wide || m_worst.orderRounds >= 2,
+                          "the moves into the order of the eigenvalues not exercised over several rounds");
         }
         if (m_rank == 0)
         {
@@ -1372,6 +1449,7 @@ std::vector<std::string> BisectAndInvIterTest::m_nets;
 std::vector<std::string> BisectAndInvIterTest::m_moved;
 std::uint64_t BisectAndInvIterTest::m_digest = Digest::empty();
 bool BisectAndInvIterTest::m_adversarial = false;
+bool BisectAndInvIterTest::m_wide = false;
 
 }  // namespace EigenExa::Testing
 
