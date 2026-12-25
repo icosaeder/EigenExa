@@ -28,8 +28,7 @@
  *    alone across a zero e (no cut, on both sides).
  *
  * Bisection (S3), per block B of the split T, ||B|| = the block's norm:
- *  1. certified: count(lower_i) <= i < count(upper_i) by the kernel on B,
- *     with the bisection's pivmin;
+ *  1. certified: count(lower_i) <= i < count(upper_i) by the kernel on B;
  *  2. narrow: upper_i - lower_i at most 2 eps ||B|| (or no double strictly
  *     between the ends), and lower_i < upper_i;
  *  3. in order within the block: brackets identical or disjoint,
@@ -48,10 +47,9 @@
  *     depend on the numbers of processes and threads (L5);
  *  7. the same bits as bisecting every index on its own (bracketAlone, the
  *     bisection of S3 to S11): the bisection tree (S12a) changes the counts,
- *     not the brackets. The counts per eigenvalue are printed. Since S12b
- *     most counts are made kCountBatch at a time (countBatch, tested
- *     against count in test_band_kernels), the rest one by one:
- *     the share is printed, and some must have been batched.
+ *     not the brackets. The counts per eigenvalue are printed. (From S12b
+ *     to N6b2c R3a most counts were made 8 at a time by a batched count;
+ *     gone with the retraction count, R3b.)
  *
  * Grouping (S4, S5: rule 1 alone), on the brackets of every T above, on
  * constructed brackets (no group; one tight group; the glued case, a group
@@ -180,7 +178,6 @@ private:
         double lapack = 0.0;       ///< farthest LAPACK eigenvalue outside its bracket, in units of eps ||T||
         double countsPerEigenvalue = 0.0;
         Index counts = 0;          ///< counts of all cases (all processes)
-        Index batched = 0;         ///< of them, made kCountBatch at a time
         Index eigenvalues = 0;     ///< eigenvalues of all cases
         int cases = 0;
         // S6
@@ -384,7 +381,6 @@ public:
     static void bracketAlone(const EigenExa::Band &band, const Interval &start, Index i, double &lower,
                              double &upper)
     {
-        const double pivmin = countPivmin(kEps, start.norm);
         const double width = bracketWidth(start.norm);
         // Invariant: count(low) <= i < count(high).
         double low = start.low;
@@ -396,7 +392,7 @@ public:
             {
                 break;  // no double between low and high (B = 0)
             }
-            if (BandDispatch::count<double>(band, middle, pivmin) <= i)
+            if (BandDispatch::count<double>(band, middle) <= i)
             {
                 low = middle;
             }
@@ -455,17 +451,15 @@ public:
         {
             const EigenExa::Band blockView = stage.blockBand(block);
             const double blockNorm = block.start.norm;
-            const double pivmin = countPivmin(kEps, blockNorm);
             const double unit = kEps * blockNorm;  // eps ||B||
-            const DoubleDouble pivminDD(std::max(0x1p-106 * blockNorm, std::numeric_limits<double>::min()));
             for (Index p = block.first; p < block.end; ++p)
             {
                 const Index i = p - block.first;  // the index in the block
                 const double low = lower[static_cast<std::size_t>(p)];
                 const double high = upper[static_cast<std::size_t>(p)];
                 // 1. Certified.
-                if (!(BandDispatch::count<double>(blockView, low, pivmin) <= i &&
-                      i < BandDispatch::count<double>(blockView, high, pivmin)))
+                if (!(BandDispatch::count<double>(blockView, low) <= i &&
+                      i < BandDispatch::count<double>(blockView, high)))
                 {
                     ++uncertified;
                 }
@@ -497,10 +491,8 @@ public:
                     for (const double c : kWidenings)
                     {
                         const DoubleDouble delta(c * unit);
-                        if (BandDispatch::count<DoubleDouble>(blockView, DoubleDouble(low) - delta, pivminDD) <=
-                                i &&
-                            i < BandDispatch::count<DoubleDouble>(blockView, DoubleDouble(high) + delta,
-                                                                  pivminDD))
+                        if (BandDispatch::count<DoubleDouble>(blockView, DoubleDouble(low) - delta) <= i &&
+                            i < BandDispatch::count<DoubleDouble>(blockView, DoubleDouble(high) + delta))
                         {
                             widening = c;
                             break;
@@ -550,12 +542,9 @@ public:
                       " LAPACK eigenvalues farther than 64 eps ||T|| from their brackets");
 
         // The counts of all processes.
-        Index counts = stage.m_bisectionCounts.counts;
-        Index batched = stage.m_bisectionCounts.batched;
+        Index counts = stage.m_bisectionCounts;
         MPI_Allreduce(MPI_IN_PLACE, &counts, 1, MPI_INT64_T, MPI_SUM, grid.comm());
-        MPI_Allreduce(MPI_IN_PLACE, &batched, 1, MPI_INT64_T, MPI_SUM, grid.comm());
         m_worst.counts += counts;
-        m_worst.batched += batched;
         m_worst.eigenvalues += n;
         if (n > 0)
         {
@@ -1270,7 +1259,6 @@ public:
             checkRoundBatchSizes();
             checkConstructedCases();
             checkRandomBrackets();
-            Checks::check(m_worst.batched > 0, "no count of the bisection made kCountBatch at a time");
             Checks::check(m_rank != 0 || m_worst.sharedCounts > 0,
                           "no count of the isolations taken from a shared memo (rank 0 checks the memo)");
             // The moves of S10b happen on their own (blocks with eigenvalues within a few eps ||T||: deflating,
@@ -1292,9 +1280,6 @@ public:
                         100.0 * static_cast<double>(m_worst.sharedCounts) /
                             static_cast<double>(std::max<Index>(m_worst.isolationCounts, 1)),
                         static_cast<long long>(m_worst.sharedCounts), static_cast<long long>(m_worst.isolationCounts));
-            std::printf("  counts made %d at a time         %6.1f %%\n", BisectAndInvIter::kCountBatch,
-                        100.0 * static_cast<double>(m_worst.batched) /
-                            static_cast<double>(std::max<Index>(m_worst.counts, 1)));
             std::printf("grouping: %d blocks and sets of brackets checked; the blocks and groups at n = 200:\n",
                         m_groupingCases);
             std::printf("  %-28s %6s %6s %8s %8s\n", "matrix", "blocks", "groups", "in them", "largest");

@@ -897,11 +897,9 @@ static void checkGenerated(Index n, int seeds)
                     }
                 }
                 worstRadius = std::max(worstRadius, radius(lambda, x, c[0]) / (0x1p-53 * norm));
-                const double pivmin = 1e-300;
-                const bool same =
-                    BandKernels<H>::template count<double>(band, x, pivmin) == c[0] &&
-                    BandKernels<H>::template count<DoubleDouble>(band, DoubleDouble(x), DoubleDouble(pivmin)) == c[1] &&
-                    BandKernels<H>::template count<QuadDouble>(band, QuadDouble(x), QuadDouble(pivmin)) == c[2];
+                const bool same = BandKernels<H>::template count<double>(band, x) == c[0] &&
+                                  BandKernels<H>::template count<DoubleDouble>(band, DoubleDouble(x)) == c[1] &&
+                                  BandKernels<H>::template count<QuadDouble>(band, QuadDouble(x)) == c[2];
                 if (!same)
                 {
                     ++g_failures;

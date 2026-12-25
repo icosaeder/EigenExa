@@ -579,11 +579,11 @@ gather,gather_kahan,tree,tree_kahan`, `--omp-region`, `--cbwr`,
 `--allocate`.
 
 `benchmarks/benchmark_count` (built with the tests, one process) times the
-eigenvalue count of BI2's bisection one shift at a time against 2, 4 and
-8 shifts at a time (`countBatch`), in ns per row and shift, and fails if a
-batched count differs; `--h` sets the half-bandwidth of the band (default
-2). The batched kernel gains mostly where the compiler vectorises it, so
-build with the flags of real runs (e.g. `-DCMAKE_CXX_FLAGS=-march=native`):
+eigenvalue count of BI2's bisection (the retraction count), in ns per row
+and shift, and prints the number of eigenvalues below the shifts, summed
+(the same on every machine); `--h` sets the half-bandwidth of the band
+(default 2). Build with the flags of real runs (e.g.
+`-DCMAKE_CXX_FLAGS=-march=native`):
 
 ```sh
 cpp/build/benchmarks/benchmark_count                 # n = 4000, h = 2, 512 shifts, fastest of 5

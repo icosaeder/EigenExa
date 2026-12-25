@@ -32,12 +32,16 @@
  * bracket [lower_i, upper_i) with
  *     count(lower_i) <= i < count(upper_i),
  * count(x) the number of eigenvalues of B below x by BandKernels' count
- * (BandDispatch) in double precision. The count is exact for a matrix
- * within a few eps ||B|| of B (BandKernels.hpp), so the bracket holds the
- * eigenvalue of that matrix, i.e. it is certified up to that backward
- * error.
+ * (BandDispatch) in double precision. The count is the inertia of B - x I
+ * + E for a symmetric E (the retraction count since N6b2c R3a,
+ * BandKernels.hpp), so the bracket holds the eigenvalue of that matrix,
+ * i.e. it is certified up to ||E||: measured (R1) at most 10 eps ||B - x I||
+ * up to h = 8, up to about 500 eps at h = 32 on bands with a dominant
+ * outer diagonal.
  *  - Every bracket starts as Gershgorin's interval of B, widened by
- *    2 n eps ||B|| + pivmin on both sides (as LAPACK's dstebz), and is halved
+ *    2 n eps ||B|| on both sides, at least by the smallest normal double
+ *    (for B = 0; LAPACK's dstebz adds its pivmin, and so did BI2 until
+ *    N6b2c R3b), and is halved
  *    at its midpoint lower + (upper - lower) / 2 until it is at most
  *    2 eps ||B|| wide, or until no double lies strictly between its ends
  *    (only for B = 0, where the width 0 is never reached). ||B|| is the
@@ -58,9 +62,9 @@
  *    the first log2(n) levels are shared by all indices of a block, and a
  *    cluster shares the levels until it splits (about 53 - log2(n) counts
  *    per eigenvalue for a spread spectrum).
- *  - pivmin, which replaces a pivot that is exactly zero, is eps^2 ||B||
- *    (at least the smallest normal double), as in the prototype: for a count
- *    any tiny value will do.
+ *  - The count needs no pivmin: a zero 1x1 pivot is an exact zero
+ *    eigenvalue of the congruent matrix, not below x (until R3a a zero pivot
+ *    of the elimination was replaced by eps^2 ||B||).
  *  - The two counts at the ends of each block's widened interval must give 0
  *    and the block's size; otherwise T has non-finite entries or the
  *    arithmetic is broken, and the stage fails (as dstebz's info = 4).
@@ -72,10 +76,9 @@
  * split into contiguous ranges over the processes; each process bisects
  * the tree of its range level by level, its threads over the midpoints of a
  * level (all blocks at once); the brackets of all n positions are gathered
- * on every process. The midpoints of a level are counted kCountBatch at a
- * time (BandKernels' countBatch, S12b) where so many lie in one
- * block, the rest one by one; countBatch gives count's counts, so which
- * midpoints share a batch (which depends on the ranges) does not matter.
+ * on every process. (Up to N6b2c R3b the midpoints of a block were counted
+ * 8 at a time by a batched count, S12b, which the retraction count, whose
+ * pivots depend on the shift, does not have.)
  *
  * Within a block, two brackets are identical or disjoint and in order: for
  * i < j, upper_i <= lower_j unless the two brackets are the same. Both
@@ -413,16 +416,6 @@ protected:
 
     // ---- The bisection (S3, S12).
 
-    /**
-     * Midpoints of one block counted at once by BandKernels' countBatch
-     * (S12b): 8 filled a vector register of AVX-512 and two of AVX2 where the
-     * compiler vectorised the loops over the shifts. Since N6b2c R3 (the
-     * count by the retraction algorithm, whose pivots depend on the shift)
-     * countBatch counts one shift after the other for every h; the batches
-     * go in step R3b.
-     */
-    static constexpr int kCountBatch = 8;
-
     // ---- Grouping and the separated eigenvalues (S4 to S6).
 
     /**
@@ -543,7 +536,7 @@ protected:
     /// The interval in which every bracket of a matrix starts, and the norm that its thresholds use.
     struct Interval
     {
-        double low = 0.0;   ///< Gershgorin's lower end, widened by 2 n eps ||B|| + pivmin
+        double low = 0.0;   ///< Gershgorin's lower end, widened by max(2 n eps ||B||, smallest normal)
         double high = 0.0;  ///< Gershgorin's upper end, widened the same
         double norm = 0.0;  ///< ||B||: the larger magnitude of Gershgorin's (unwidened) ends
     };
@@ -559,10 +552,11 @@ protected:
     };
 
     /**
-     * @brief Gershgorin's interval of a band B, widened by 2 n eps ||B|| +
-     *        pivmin on both sides, and ||B|| (see the file comment). The row
-     *        sums are formed in a fixed order, so every process gets the same
-     *        bits. For n = 0: all zero.
+     * @brief Gershgorin's interval of a band B, widened by 2 n eps ||B||
+     *        (at least the smallest normal double) on both sides, and ||B||
+     *        (see the file comment). The row sums are formed in a fixed
+     *        order, so every process gets the same bits. For n = 0: all
+     *        zero.
      */
     static Interval startInterval(const Band &band);
 
@@ -588,13 +582,11 @@ protected:
     Index blockOf(Index position) const;
 
     /**
-     * pivmin, which replaces a pivot that is exactly zero
-     * (BandKernels::eliminate), for the precision of machine epsilon
-     * @p eps and a matrix of norm ||B||, at least the smallest normal double:
-     * for counts any tiny value will do, eps^2 ||B||; for factorisations that
-     * are solved with, eps ||B||, below the backward error of the solve (S2).
+     * pivmin, which replaces a pivot that is exactly zero in a factorisation
+     * (BandKernels::factorise), for the precision of machine epsilon @p eps
+     * and a matrix of norm ||B||: eps ||B||, below the backward error of the
+     * solve (S2), at least the smallest normal double.
      */
-    static double countPivmin(double eps, double norm);
     static double solvePivmin(double eps, double norm);
 
     /// The width at which a bracket is final: 2 eps ||B||.
@@ -610,22 +602,16 @@ protected:
         double high = 0.0;
     };
 
-    /// The counts of the bisection on a process (those at the ends of the starting intervals not included).
-    struct BisectionCounts
-    {
-        Index counts = 0;   ///< all
-        Index batched = 0;  ///< of them, those made kCountBatch at a time (S12b)
-    };
-
     /**
      * @brief The brackets of positions first .. last - 1 on this process,
      *        on all its threads, each in its block (after split), by the
      *        bisection tree (see the file comment).
      * @param lower  lower[p - first]: the lower ends (last - first entries).
      * @param upper  upper[p - first]: the upper ends.
-     * @return The counts done, for the tests.
+     * @return The number of counts done (those at the ends of the starting
+     *         intervals not included), for the tests.
      */
-    BisectionCounts bisectRange(Index first, Index last, double *lower, double *upper) const;
+    Index bisectRange(Index first, Index last, double *lower, double *upper) const;
 
     /**
      * @brief The splitting, then the brackets of all n positions into
@@ -906,7 +892,7 @@ protected:
     std::vector<double> m_upper;
 
     /// The counts this process did in bisect (bisectRange's result).
-    BisectionCounts m_bisectionCounts;
+    Index m_bisectionCounts = 0;
 
     /// The runs of all positions, block by block (after group; the same on every process).
     std::vector<Run> m_runs;

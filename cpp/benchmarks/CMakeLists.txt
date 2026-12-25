@@ -17,9 +17,9 @@ foreach(np IN LISTS EIGENEXA_TEST_NPROCS)
     endforeach()
 endforeach()
 
-# The count of route P, one shift at a time against several (step S12b); a
-# small run is a test (the batched counts must equal the plain ones), at
-# h = 2 and at h = 8 (N6b2b).
+# The count of route P (BI2's bisection; the retraction count since N6b2c
+# R3a): time per row and shift; a small run is a smoke test, at h = 2 and at
+# h = 8 (N6b2b).
 add_executable(benchmark_count benchmark_count.cpp)
 target_link_libraries(benchmark_count PRIVATE eigenexa_test_support)
 add_test(NAME count_benchmark COMMAND $<TARGET_FILE:benchmark_count> --n 300 --shifts 64 --repeat 1)

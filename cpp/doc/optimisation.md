@@ -2203,7 +2203,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           that is a call is computed once in the init statement
           (C++PORT.md, D11), first in R3a's count, then in all the code
           (below).*
-      - **Loop limits** *(done; for Kon's review)*: D11's new rule applied
+      - **Loop limits** *(done)*: D11's new rule applied
         to all the code (`src`, `tests`, `benchmarks`, `examples`,
         `prototype/bench`): 105 loops, found and rewritten by a script that
         parses every `for` header and skips a limit the body may change
@@ -2218,6 +2218,51 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         `threads`, `column`). Left: `entry != held.end()` (the body
         erases). The build with `-Wshadow` gives no warnings. Results the
         same bits: the solver's digests equal R3a's.
+        - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
+          Committed. benchmark_count on Varuna (icpx), h = 2: the count 13.3
+          ns per row and shift, countBatch the same for every W (one shift
+          after the other), as expected after R3a.*
+      - **R3b** *(done; for Kon's review)*: the interface without the
+        batched count (scope confirmed by Kon).
+        - `src/BandKernels.hpp`: `count(band, x)` without pivmin (in
+          `BandKernels<H>` and `BandDispatch`); `countBatch` removed from
+          both; `eliminate`'s pivmin documented for factorisations only; the
+          file comment says which kernels keep the former bits at H = 2
+          (elimination, solves, apply, rayleigh) and that the count and the
+          batched count changed.
+        - `src/BisectAndInvIter.hpp/.cpp`: the bisection counts every open
+          interval's midpoint on its own (`#pragma omp parallel for
+          schedule(dynamic)` over them, as before over the batches): `Batch`,
+          `kCountBatch` and `BisectionCounts` removed, `bisectRange` returns
+          the number of counts (`m_bisectionCounts` an `Index`); every count
+          call without pivmin. `countPivmin` removed: the starting interval's
+          margin is max(2 n eps ||B||, the smallest normal double) instead
+          of 2 n eps ||B|| + eps^2 ||B|| (dstebz's pivmin term; Kon's review
+          of the first R3b). The floor keeps B = 0 (and a B of subnormal
+          norm) working: a point interval could not give the counts 0 and n.
+          Otherwise eps^2 ||B|| is below half an ulp of 2 n eps ||B||, so the
+          intervals, and all brackets, keep their bits. The file comment:
+          the count's backward error (the retraction's E, R1) in place of
+          "a few eps ||B||", no pivmin for counts, the batches as history.
+        - `BandKernels<H>::factorise` (and `BandDispatch::factorise`):
+          `eliminate` folded into it, returns nothing (the sign count, which
+          only the dispatch test compared, removed with its bookkeeping), the
+          factors by reference; the arithmetic unchanged, so the factors and
+          the solves keep their bits. The file comment keeps the former sign
+          count as history. `test_band_kernels` check 5 and
+          `prototype/bench/band_kernels.cpp` check 1 compare the factors
+          only.
+        - Tests: `test_band_kernels` without check 1b (countBatch against
+          count) and without countBatch in check 5; `test_bisect_and_inv_iter`
+          without the share of batched counts and its check (> 0).
+        - `benchmarks/benchmark_count.cpp`: times the count alone (ns per row
+          and shift, fastest of --repeat) and prints the number of
+          eigenvalues below the shifts, summed, as a check that is the same
+          on every machine; any --shifts >= 1; RESULT `ns=... below=...`;
+          README and the CMake comment accordingly. The sandbox (GCC 13):
+          h = 2 17.0 ns, below = 1013007; h = 8 37.2 ns, below = 1011599.
+        - `prototype/bench/retraction_count.cpp`: check 3 without pivmin.
+        - Results the same bits: the solver's digests equal R3a's.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

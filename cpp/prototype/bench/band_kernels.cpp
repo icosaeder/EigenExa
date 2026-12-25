@@ -14,8 +14,9 @@
 // Checks (any failure: exit code 1):
 //   1. H = 2 against the library's kernels (BandDispatch on a Band of h = 2;
 //      PentadiagonalKernels until N6b2b), bit for bit: factorise (every
-//      factor, and the count it returns), solve, apply, rayleigh, in double,
-//      double-double and quad-double; count and countBatch until N6b2c R3,
+//      factor; and the count it returned until N6b2c R3b), solve, apply,
+//      rayleigh, in double, double-double and quad-double; count and
+//      countBatch until N6b2c R3,
 //      since when the library counts by the retraction algorithm
 //      (prototype/bench/retraction_count.cpp), and this probe's count stays
 //      the elimination's.
@@ -555,9 +556,9 @@ static void checkPentadiagonal(const Band<2> &band, const std::vector<double> &s
         const std::string at = std::string(type) + ", x = " + std::to_string(shift);
         BandFactors<Real, 2> mine;
         EigenExa::BandFactors<Real> library;
-        const Index c1 = BandKernels<2>::factorise<Real>(band, x, pivmin, mine);
-        const Index c2 = BandDispatch::factorise<Real>(view, x, pivmin, library);
-        check(c1 == c2 && sameBits(mine.upper, library.upper) && sameBits(mine.multiplier, library.multiplier) &&
+        BandKernels<2>::factorise<Real>(band, x, pivmin, mine);
+        BandDispatch::factorise<Real>(view, x, pivmin, library);
+        check(sameBits(mine.upper, library.upper) && sameBits(mine.multiplier, library.multiplier) &&
                   mine.exchanged == library.exchanged,
               "H = 2 factorise, " + at);
         for (Index i = 0; i < n; ++i)

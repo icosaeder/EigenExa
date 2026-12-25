@@ -34,11 +34,7 @@
  *     the midpoint of every gap wider than 1e3 n eps ||T|| between two
  *     eigenvalues exactly the number of eigenvalues below; in double,
  *     double-double and quad-double;
- *  1b. countBatch (S12b) gives count()'s counts: in double at T's
- *     eigenvalues and the doubles next to them, at the diagonal entries and
- *     at the shifts of 1, for W = 1, 2, 4, 8; in double-double (W = 4) and
- *     quad-double (W = 2) at the shifts of 1 (since R3 countBatch counts
- *     one shift after the other);
+ *  (1b, countBatch against count, went with countBatch in N6b2c R3b.)
  *  1c. counts where leading principal minors are singular together
  *     (N6b2c; the count before R3, from the signs of the leading minors,
  *     was wrong there in double and in quad-double): integer bands with
@@ -78,7 +74,7 @@
  *     agree with the double ones within these bounds.
  *  5. the run-time dispatch (N6b2a): BandDispatch on the Band view of T
  *     (h = H) gives BandKernels<H>'s results bit for bit: count in double,
- *     double-double and quad-double at the shifts of 1, countBatch (W = 8),
+ *     double-double and quad-double at the shifts of 1,
  *     factorise and solve in double-double (the factors equal, h recorded),
  *     apply and rayleigh in double; BandDispatch::isSupported holds exactly
  *     for the supported H (checked once, for 0 .. kMaxHalfBandwidth + 1).
@@ -196,7 +192,6 @@ private:
         double inverseDouble = 0.0, inverseDD = 0.0, inverseQD = 0.0;     // in units of eps ||T||
         double apply = 0.0, rayleigh = 0.0;             // in their bounds' units
         int counts = 0, solves = 0;
-        int batchedCounts = 0;
         int degenerateCounts = 0;  // shifts of check 1c (each in the three types)
         int dispatched = 0;  // shifts of the dispatch's comparisons
     };
@@ -326,7 +321,6 @@ private:
     static void checkCounts(const Band &band, double tNorm)
     {
         const Index n = band.n;
-        const double pivmin = kEps * kEps * std::max(tNorm, std::numeric_limits<double>::min());
         std::vector<std::pair<double, Index>> shifts = clearShifts(band, tNorm);
         if (n > 0)
         {
@@ -336,77 +330,13 @@ private:
         int wrong = 0;
         for (const auto &[x, expected] : shifts)
         {
-            wrong += Kernels::template count<double>(band.view(), x, pivmin) != expected;
-            wrong += Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin)) != expected;
-            wrong += Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin)) != expected;
+            wrong += Kernels::template count<double>(band.view(), x) != expected;
+            wrong += Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x)) != expected;
+            wrong += Kernels::template count<QuadDouble>(band.view(), QuadDouble(x)) != expected;
         }
         m_worst.counts += static_cast<int>(3 * shifts.size());
         Checks::check(wrong == 0, band.name + ", n = " + std::to_string(n) + ": " + std::to_string(wrong) +
                                       " wrong counts of " + std::to_string(3 * shifts.size()));
-    }
-
-    /**
-     * The counts of countBatch<Real, W> over @p shifts in groups of W (the
-     * last group filled up with its first shift) against count() at every
-     * shift: the number of shifts where they differ.
-     */
-    template <class Real, int W>
-    static int batchDifferences(const Band &band, const std::vector<Real> &shifts, const Real &pivmin)
-    {
-        const std::size_t size = shifts.size();
-        int differ = 0;
-        for (std::size_t start = 0; start < size; start += W)
-        {
-            std::array<Real, W> x;
-            std::array<Index, W> below{};
-            for (std::size_t j = 0, end = x.size(); j < end; ++j)
-            {
-                x[j] = shifts[start + j < size ? start + j : start];
-            }
-            Kernels::template countBatch<Real, W>(band.view(), x.data(), pivmin, below.data());
-            for (std::size_t j = 0, end = x.size(); j < end && start + j < size; ++j)
-            {
-                differ += below[j] != Kernels::template count<Real>(band.view(), x[j], pivmin) ? 1 : 0;
-            }
-        }
-        m_worst.batchedCounts += static_cast<int>(size);
-        return differ;
-    }
-
-    /**
-     * countBatch against count (S12b): in double at T's eigenvalues and the
-     * doubles next to them (where a count depends most on the arithmetic),
-     * at the diagonal entries (a first pivot exactly zero) and at the clear
-     * shifts, for W = 1, 2, 4, 8; in double-double (W = 4) and quad-double
-     * (W = 2) at the clear shifts.
-     */
-    static void checkBatchedCounts(const Band &band, double tNorm)
-    {
-        const double pivmin = kEps * kEps * std::max(tNorm, std::numeric_limits<double>::min());
-        std::vector<double> shifts;
-        for (const double lambda : band.lambda)
-        {
-            shifts.push_back(lambda);
-            shifts.push_back(std::nextafter(lambda, -HUGE_VAL));
-            shifts.push_back(std::nextafter(lambda, HUGE_VAL));
-        }
-        shifts.insert(shifts.end(), band.d.begin(), band.d.end());
-        std::vector<DoubleDouble> shiftsDD;
-        std::vector<QuadDouble> shiftsQD;
-        for (const auto &[x, expected] : clearShifts(band, tNorm))
-        {
-            shifts.push_back(x);
-            shiftsDD.emplace_back(x);
-            shiftsQD.emplace_back(x);
-        }
-        int differ = batchDifferences<double, 1>(band, shifts, pivmin);
-        differ += batchDifferences<double, 2>(band, shifts, pivmin);
-        differ += batchDifferences<double, 4>(band, shifts, pivmin);
-        differ += batchDifferences<double, 8>(band, shifts, pivmin);
-        differ += batchDifferences<DoubleDouble, 4>(band, shiftsDD, DoubleDouble(pivmin));
-        differ += batchDifferences<QuadDouble, 2>(band, shiftsQD, QuadDouble(pivmin));
-        Checks::check(differ == 0, band.name + ", n = " + std::to_string(band.n) + ": " + std::to_string(differ) +
-                                       " batched counts differ from count()");
     }
 
     // ---- 2. Solves ------------------------------------------------------------------
@@ -740,7 +670,6 @@ private:
         const Index n = band.n;
         const std::string where = band.name + ", n = " + std::to_string(n) + ": BandDispatch";
         const EigenExa::Band view = runtimeView(band);
-        const double pivmin = kEps * kEps * std::max(tNorm, std::numeric_limits<double>::min());
         int differ = 0;
         std::vector<double> shifts;
         for (const auto &[x, expected] : clearShifts(band, tNorm))
@@ -750,31 +679,18 @@ private:
         shifts.push_back(-2.0 * std::max(tNorm, 1.0));
         for (const double x : shifts)
         {
-            differ += BandDispatch::count<double>(view, x, pivmin) !=
-                      Kernels::template count<double>(band.view(), x, pivmin);
-            differ += BandDispatch::count<DoubleDouble>(view, DoubleDouble(x), DoubleDouble(pivmin)) !=
-                      Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin));
-            differ += BandDispatch::count<QuadDouble>(view, QuadDouble(x), QuadDouble(pivmin)) !=
-                      Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin));
-        }
-        for (std::size_t start = 0, end = shifts.size(); start < end; start += 8)
-        {
-            std::array<double, 8> x{};
-            std::array<Index, 8> viaDispatch{}, direct{};
-            for (std::size_t j = 0, width = x.size(); j < width; ++j)
-            {
-                x[j] = shifts[start + j < end ? start + j : start];
-            }
-            BandDispatch::countBatch<double, 8>(view, x.data(), pivmin, viaDispatch.data());
-            Kernels::template countBatch<double, 8>(band.view(), x.data(), pivmin, direct.data());
-            differ += viaDispatch != direct ? 1 : 0;
+            differ += BandDispatch::count<double>(view, x) != Kernels::template count<double>(band.view(), x);
+            differ += BandDispatch::count<DoubleDouble>(view, DoubleDouble(x)) !=
+                      Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x));
+            differ += BandDispatch::count<QuadDouble>(view, QuadDouble(x)) !=
+                      Kernels::template count<QuadDouble>(band.view(), QuadDouble(x));
         }
         if (n > 0)
         {
             const DoubleDouble x(shifts.front()), pivminDD(solvePivmin<DoubleDouble>(tNorm));
             BandFactors<DoubleDouble> viaDispatch, direct;
-            differ += BandDispatch::factorise<DoubleDouble>(view, x, pivminDD, viaDispatch) !=
-                      Kernels::template factorise<DoubleDouble>(band.view(), x, pivminDD, direct);
+            BandDispatch::factorise<DoubleDouble>(view, x, pivminDD, viaDispatch);
+            Kernels::template factorise<DoubleDouble>(band.view(), x, pivminDD, direct);
             differ += viaDispatch.h != H || direct.h != H || viaDispatch.n != n;
             for (std::size_t i = 0, end = direct.upper.size(); i < end; ++i)
             {
@@ -814,7 +730,6 @@ private:
     {
         const double tNorm = norm(band);
         const double tolerance = 1e-9 * tNorm;
-        const double pivmin = kEps * kEps * std::max(tNorm, std::numeric_limits<double>::min());
         int wrong = 0;
         for (const double x : shifts)
         {
@@ -826,9 +741,9 @@ private:
                 high += lambda < x + tolerance ? 1 : 0;
             }
             const Index counted[3] = {
-                Kernels::template count<double>(band.view(), x, pivmin),
-                Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x), DoubleDouble(pivmin)),
-                Kernels::template count<QuadDouble>(band.view(), QuadDouble(x), QuadDouble(pivmin))};
+                Kernels::template count<double>(band.view(), x),
+                Kernels::template count<DoubleDouble>(band.view(), DoubleDouble(x)),
+                Kernels::template count<QuadDouble>(band.view(), QuadDouble(x))};
             for (const Index c : counted)
             {
                 wrong += c < low || c > high ? 1 : 0;
@@ -906,7 +821,7 @@ private:
             }
         }
         Checks::check(finite, "identity, x = 1: not finite (quad-double)");
-        Checks::check(Kernels::template count<double>(band.view(), 1.0, solvePivmin<double>(tNorm)) == 0,
+        Checks::check(Kernels::template count<double>(band.view(), 1.0) == 0,
                       "identity, x = 1: count not 0");
     }
 
@@ -940,7 +855,6 @@ public:
             {
                 const double tNorm = norm(band);
                 checkCounts(band, tNorm);
-                checkBatchedCounts(band, tNorm);
                 checkSolves(band, tNorm);
                 checkInverseIteration(band, tNorm);
                 checkProducts(band, tNorm);
@@ -951,11 +865,9 @@ public:
         checkDegenerateCounts();
         if (rank == 0)
         {
-            std::printf("H = %d: %d batched counts against count(); %d counts, %d counts at singular leading "
-                        "minors, %d solves (each in double, double-double and quad-double); BandDispatch at %d "
-                        "shifts; worst values:\n",
-                        H, m_worst.batchedCounts, m_worst.counts, m_worst.degenerateCounts, m_worst.solves,
-                        m_worst.dispatched);
+            std::printf("H = %d: %d counts, %d counts at singular leading minors, %d solves (each in double, "
+                        "double-double and quad-double); BandDispatch at %d shifts; worst values:\n",
+                        H, m_worst.counts, m_worst.degenerateCounts, m_worst.solves, m_worst.dispatched);
             std::printf("  backward error of the solves   %6.2f eps   %6.2f u_dd   %6.2f u_qd   (bounds %.0f)\n",
                         m_worst.backwardDouble, m_worst.backwardDD, m_worst.backwardQD, 16.0 * kGrowth);
             std::printf("  against LAPACK's band solver   %6.3f, %6.3f, %6.3f n eps kappa   (bound %.0f)\n",

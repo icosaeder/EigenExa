@@ -9,8 +9,12 @@
  * S2, S12b; removed in N6b2b), written for any half-bandwidth H, a
  * compile-time constant (the rows of the elimination are arrays of 3H + 1
  * numbers, which the compiler keeps in registers where they fit); for H = 2
- * they perform its operations in its order, so they give its bits (checked
- * in N6b1 by prototype/bench/band_kernels.cpp, and by the solver's digests).
+ * the elimination, the solves, apply and rayleigh perform its operations in
+ * its order, so they give its bits (checked in N6b1 by
+ * prototype/bench/band_kernels.cpp, and by the solver's digests). Its count,
+ * from the elimination's signs, and the batched count (countBatch, S12b) are
+ * gone: the count is the retraction count since N6b2c R3a, whose pivots
+ * depend on the shift, so shifts cannot share its operations (R3b).
  *
  * Every kernel is a template over the number type Real, double,
  * DoubleDouble (L3) or QuadDouble (L14): the same code computes in double
@@ -57,21 +61,16 @@
  * which grows with H: measured (R1) at most 19 u ||T - x I|| up to H = 8,
  * up to 1000 u at H = 32 on bands with a dominant outer diagonal.
  *
- * The elimination (Martin and Wilkinson's arrangement, as in their band
- * routines; for the factors). The rows of T - x I are brought in one by one. Row r is
+ * The factorisation (Martin and Wilkinson's arrangement, as in their band
+ * routines). The rows of T - x I are brought in one by one. Row r is
  * eliminated against the pivotal rows r-H .. r-1 in turn, and before each
  * elimination it is exchanged with the pivotal row if its entry in the pivot
  * column is larger in magnitude. So every multiplier is at most 1 in
  * magnitude (partial pivoting), and only rows 0 .. r are involved when row r
- * is done, which gives the leading principal minors:
- *     det_r = (-1)^(exchanges so far) * (product of the pivots of rows 0 .. r),
- *     det_r / det_{r-1} = (-1)^(exchanges of row r)
- *                         * (pivots of rows r-H .. r after row r)
- *                         / (pivots of rows r-H .. r-1 before row r).
- * By Sturm's theorem, the number of eigenvalues of T below x is the number
- * of sign changes in det_0 = 1, det_1, ..., det_n, i.e. the number of r with
- * det_r / det_{r-1} < 0 (only signs are needed); eliminate() returns that
- * number, but BI2 counts with count() (above).
+ * is done. (Up to N6b2c R3a the count was the signs of the leading principal
+ * minors that this gives, det_r / det_{r-1} = (-1)^(exchanges of row r)
+ * (pivots of rows r-H .. r after row r) / (pivots of rows r-H .. r-1 before
+ * row r), by Sturm's theorem; up to R3b factorise still returned it.)
  * Exchanges widen the upper band: a pivotal row holds the columns r .. r+2H.
  * A pivot that is exactly zero (x an eigenvalue of a leading principal
  * submatrix) is replaced by pivmin > 0, the convention of LAPACK's
@@ -409,35 +408,28 @@ public:
     static QuadDouble magnitude(const QuadDouble &x) { return QuadDouble::abs(x); }
 
     /**
-     * @brief Gaussian elimination of T - x I (see the file comment).
+     * @brief The factors of T - x I by Gaussian elimination (see the file
+     *        comment), for solve().
      * @param band    T.
      * @param x       The shift.
      * @param pivmin  Replaces a pivot that is exactly zero; > 0. It perturbs
-     *                T - x I by up to pivmin. For a count, any tiny value
-     *                will do. For factors that are used in solves, take about
-     *                the unit roundoff of Real times ||T|| (u ||T||, u = 2^-53
-     *                or 2^-106): larger, and the solve's backward error is
-     *                pivmin / ||T|| (eps ||T|| in a double-double solve gave
-     *                a backward error of eps, step S2); for T = 0 it must not
-     *                underflow.
-     * @param factors If not null: the factors, for solve() (resized here).
-     * @return The number of r with det_r / det_{r-1} < 0 (Wilkinson's
-     *         count, see the file comment; not used for bisection).
+     *                T - x I by up to pivmin. Take about the unit roundoff
+     *                of Real times ||T|| (u ||T||, u = 2^-53 or 2^-106):
+     *                larger, and the solve's backward error is pivmin / ||T||
+     *                (eps ||T|| in a double-double solve gave a backward error
+     *                of eps, step S2); for T = 0 it must not underflow.
+     * @param factors The factors (resized here).
      */
     template <class Real>
-    static Index eliminate(const SymmetricBand<H> &band, const Real &x, const Real &pivmin,
-                           BandFactors<Real> *factors)
+    static void factorise(const SymmetricBand<H> &band, const Real &x, const Real &pivmin, BandFactors<Real> &factors)
     {
         const Index n = band.n;
         const Real zero(0.0);
-        if (factors != nullptr)
-        {
-            factors->n = n;
-            factors->h = H;
-            factors->upper.assign(static_cast<std::size_t>(kWidth * n), zero);
-            factors->multiplier.assign(static_cast<std::size_t>(H * n), zero);
-            factors->exchanged.assign(static_cast<std::size_t>(H * n), 0);
-        }
+        factors.n = n;
+        factors.h = H;
+        factors.upper.assign(static_cast<std::size_t>(kWidth * n), zero);
+        factors.multiplier.assign(static_cast<std::size_t>(H * n), zero);
+        factors.exchanged.assign(static_cast<std::size_t>(H * n), 0);
         // The pivotal rows r-H .. r, at index (row mod (H + 1)); zero before row 0.
         Real pivotal[kSlots][kWidth];
         for (auto &pivotalRow : pivotal)
@@ -447,7 +439,6 @@ public:
                 value = zero;
             }
         }
-        Index below = 0;
         Index rowSlot = 0;  // r mod (H + 1)
         for (Index r = 0; r < n; ++r, rowSlot = rowSlot == H ? 0 : rowSlot + 1)
         {
@@ -466,13 +457,11 @@ public:
             {
                 row[c] = zero;
             }
-            // The pivotal rows r-H .. r-1, and whether det_r / det_{r-1} < 0; first the signs of the old pivots.
+            // The pivotal rows r-H .. r-1.
             Real *pivots[H];
-            bool negativeRatio = false;
             for (int k = 0; k < H; ++k)
             {
                 pivots[k] = pivotal[rowSlot + 1 + k <= H ? rowSlot + 1 + k : rowSlot + k - H];
-                negativeRatio = negativeRatio != (pivots[k][0] < zero);
             }
 
             // Eliminate the entry in column r-H+k (row[k]) against pivotal row r-H+k, k = 0 .. H-1.
@@ -490,7 +479,6 @@ public:
                     row[k + c] = exchange ? pivot[c] : row[k + c];
                     pivot[c] = larger;
                 }
-                negativeRatio = negativeRatio != exchange;
                 Real m = zero;
                 if (!(pivot[0] == zero))  // else row[k] is zero too: nothing to eliminate
                 {
@@ -500,30 +488,19 @@ public:
                         row[k + c] = row[k + c] - m * pivot[c];
                     }
                 }
-                if (factors != nullptr)
-                {
-                    factors->exchanged[static_cast<std::size_t>(H * r + k)] = exchange ? 1 : 0;
-                    factors->multiplier[static_cast<std::size_t>(H * r + k)] = m;
-                }
+                factors.exchanged[static_cast<std::size_t>(H * r + k)] = exchange ? 1 : 0;
+                factors.multiplier[static_cast<std::size_t>(H * r + k)] = m;
             }
             if (row[H] == zero)
             {
                 row[H] = pivmin;
             }
-            bool newSigns = false;
-            for (int k = 0; k < H; ++k)
-            {
-                newSigns = newSigns != (pivots[k][0] < zero);
-            }
-            negativeRatio = (negativeRatio != newSigns) != (row[H] < zero);
-            below += negativeRatio ? 1 : 0;
-
-            if (factors != nullptr && r >= H)  // pivotal row r-H is final now
+            if (r >= H)  // pivotal row r-H is final now
             {
                 const Real *done = pivots[0];
                 for (int c = 0; c < kWidth; ++c)
                 {
-                    factors->upper[static_cast<std::size_t>(kWidth * (r - H) + c)] = done[c];
+                    factors.upper[static_cast<std::size_t>(kWidth * (r - H) + c)] = done[c];
                 }
             }
             Real *current = pivotal[rowSlot];
@@ -532,27 +509,22 @@ public:
                 current[c] = row[H + c];
             }
         }
-        if (factors != nullptr)  // the last H pivotal rows
+        for (Index r = n >= H ? n - H : 0; r < n; ++r)  // the last H pivotal rows
         {
-            for (Index r = n >= H ? n - H : 0; r < n; ++r)
+            for (int c = 0; c < kWidth; ++c)
             {
-                for (int c = 0; c < kWidth; ++c)
-                {
-                    factors->upper[static_cast<std::size_t>(kWidth * r + c)] = pivotal[r % kSlots][c];
-                }
+                factors.upper[static_cast<std::size_t>(kWidth * r + c)] = pivotal[r % kSlots][c];
             }
         }
-        return below;
     }
 
     /**
      * @brief The number of eigenvalues of T below @p x, by the retraction
-     *        algorithm (see the file comment).
-     * @param pivmin Not used (the count needs no replacement of zero pivots);
-     *               kept in the signature until step R3b.
+     *        algorithm (see the file comment; no pivmin: a zero pivot is an
+     *        exact zero eigenvalue).
      */
     template <class Real>
-    static Index count(const SymmetricBand<H> &band, const Real &x, const Real & /*pivmin*/)
+    static Index count(const SymmetricBand<H> &band, const Real &x)
     {
         const Index n = band.n;
         const Real zero(0.0);
@@ -612,32 +584,6 @@ public:
             }
         }
         return below;
-    }
-
-    /**
-     * @brief The counts at W shifts: below[s] = count(band, x[s], pivmin),
-     *        one shift after the other.
-     *
-     * The retraction count's pivots (1x1 or 2x2, r, the interchanges)
-     * depend on the shift, so shifts cannot share its operations as the
-     * former count's batch did (S12b, interleaved up to H = 4). Kept for BI2's
-     * bisection until step R3b.
-     */
-    template <class Real, int W>
-    static void countBatch(const SymmetricBand<H> &band, const Real *x, const Real &pivmin, Index *below)
-    {
-        for (int s = 0; s < W; ++s)
-        {
-            below[s] = count<Real>(band, x[s], pivmin);
-        }
-    }
-
-    /// The factors of T - x I into @p factors; returns the count as eliminate().
-    template <class Real>
-    static Index factorise(const SymmetricBand<H> &band, const Real &x, const Real &pivmin,
-                           BandFactors<Real> &factors)
-    {
-        return eliminate<Real>(band, x, pivmin, &factors);
     }
 
     /**
@@ -811,28 +757,19 @@ public:
 
     /// BandKernels<h>::count.
     template <class Real>
-    static Index count(const Band &band, const Real &x, const Real &pivmin)
+    static Index count(const Band &band, const Real &x)
     {
         return visit<Index>(band.h, [&]<int H>(std::integral_constant<int, H>) {
-            return BandKernels<H>::template count<Real>(band.fixed<H>(), x, pivmin);
-        });
-    }
-
-    /// BandKernels<h>::countBatch.
-    template <class Real, int W>
-    static void countBatch(const Band &band, const Real *x, const Real &pivmin, Index *below)
-    {
-        visit<void>(band.h, [&]<int H>(std::integral_constant<int, H>) {
-            BandKernels<H>::template countBatch<Real, W>(band.fixed<H>(), x, pivmin, below);
+            return BandKernels<H>::template count<Real>(band.fixed<H>(), x);
         });
     }
 
     /// BandKernels<h>::factorise.
     template <class Real>
-    static Index factorise(const Band &band, const Real &x, const Real &pivmin, BandFactors<Real> &factors)
+    static void factorise(const Band &band, const Real &x, const Real &pivmin, BandFactors<Real> &factors)
     {
-        return visit<Index>(band.h, [&]<int H>(std::integral_constant<int, H>) {
-            return BandKernels<H>::template factorise<Real>(band.fixed<H>(), x, pivmin, factors);
+        visit<void>(band.h, [&]<int H>(std::integral_constant<int, H>) {
+            BandKernels<H>::template factorise<Real>(band.fixed<H>(), x, pivmin, factors);
         });
     }
 

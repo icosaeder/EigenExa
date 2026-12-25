@@ -12,7 +12,6 @@
 #include "ProcessGrid.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -120,7 +119,10 @@ BisectAndInvIter::Interval BisectAndInvIter::startInterval(const Band &band)
         high = std::max(high, band.d[i] + radius);
     }
     interval.norm = std::max(std::abs(low), std::abs(high));
-    const double margin = 2.0 * static_cast<double>(n) * kEps * interval.norm + countPivmin(kEps, interval.norm);
+    // At least the smallest normal double: for B = 0 (or a tiny B) the interval would otherwise be a point, at
+    // which the counts cannot give 0 and n.
+    const double margin = std::max(2.0 * static_cast<double>(n) * kEps * interval.norm,
+                                   std::numeric_limits<double>::min());
     interval.low = low - margin;
     interval.high = high + margin;
     return interval;
@@ -211,11 +213,6 @@ Index BisectAndInvIter::blockOf(Index position) const
     return static_cast<Index>(after - m_blocks.begin()) - 1;
 }
 
-double BisectAndInvIter::countPivmin(double eps, double norm)
-{
-    return std::max(eps * eps * norm, std::numeric_limits<double>::min());
-}
-
 double BisectAndInvIter::solvePivmin(double eps, double norm)
 {
     return std::max(eps * norm, std::numeric_limits<double>::min());
@@ -226,7 +223,7 @@ double BisectAndInvIter::bracketWidth(double norm)
     return 2.0 * kEps * norm;
 }
 
-BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Index last, double *lower,
+Index BisectAndInvIter::bisectRange(Index first, Index last, double *lower,
                                                                 double *upper) const
 {
     // The roots: the starting interval of every block, with its indices among first .. last - 1.
@@ -256,22 +253,11 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
         return !(branch.high - branch.low > bracketWidth(blockOfBranch(branch).start.norm) && branch.low < middle &&
                  middle < branch.high);
     };
-    // Midpoints counted together: the intervals open[first] .. open[first + size - 1] of the level, in one block.
-    struct Batch
-    {
-        std::size_t first = 0;
-        int size = 0;
-    };
-
     // Level by level: the count at the midpoint of every interval that is not final (-1 for a final one), then
-    // the split, in the order of the intervals. The midpoints are counted kCountBatch at a time where so many
-    // consecutive intervals that are not final lie in the same block (the intervals of a block are consecutive),
-    // the rest one by one; both give the same counts (BandKernels::countBatch). The threads take the
-    // batches.
-    BisectionCounts counts;
+    // the split, in the order of the intervals. The threads take the midpoints one by one.
+    Index counts = 0;
     std::vector<Index> below;
     std::vector<std::size_t> open;
-    std::vector<Batch> batches;
     while (!level.empty())
     {
         below.assign(level.size(), -1);
@@ -283,59 +269,14 @@ BisectAndInvIter::BisectionCounts BisectAndInvIter::bisectRange(Index first, Ind
                 open.push_back(k);
             }
         }
-        batches.clear();
-        std::size_t start = 0;
-        while (start < open.size())
-        {
-            const Index block = level[open[start]].block;
-            std::size_t end = start + 1;
-            while (end < open.size() && level[open[end]].block == block)
-            {
-                ++end;
-            }
-            for (; start + kCountBatch <= end; start += kCountBatch)
-            {
-                batches.push_back({.first = start, .size = kCountBatch});
-            }
-            for (; start < end; ++start)
-            {
-                batches.push_back({.first = start, .size = 1});
-            }
-        }
-
-        const std::size_t batchCount = batches.size();
+        const std::size_t openCount = open.size();
 #pragma omp parallel for schedule(dynamic)
-        for (std::size_t b = 0; b < batchCount; ++b)
+        for (std::size_t j = 0; j < openCount; ++j)
         {
-            const Batch &batch = batches[b];
-            const Block &block = blockOfBranch(level[open[batch.first]]);
-            const Band band = blockBand(block);
-            const double pivmin = countPivmin(kEps, block.start.norm);
-            if (batch.size == kCountBatch)
-            {
-                std::array<double, kCountBatch> middles{};
-                std::array<Index, kCountBatch> counted{};
-                for (std::size_t j = 0, end = middles.size(); j < end; ++j)
-                {
-                    middles[j] = middleOf(level[open[batch.first + j]]);
-                }
-                BandDispatch::countBatch<double, kCountBatch>(band, middles.data(), pivmin, counted.data());
-                for (std::size_t j = 0, end = counted.size(); j < end; ++j)
-                {
-                    below[open[batch.first + j]] = counted[j];
-                }
-            }
-            else
-            {
-                const std::size_t k = open[batch.first];
-                below[k] = BandDispatch::count<double>(band, middleOf(level[k]), pivmin);
-            }
+            const std::size_t k = open[j];
+            below[k] = BandDispatch::count<double>(blockBand(blockOfBranch(level[k])), middleOf(level[k]));
         }
-        counts.counts += static_cast<Index>(open.size());
-        for (const Batch &batch : batches)
-        {
-            counts.batched += batch.size == kCountBatch ? kCountBatch : 0;
-        }
+        counts += static_cast<Index>(openCount);
 
         next.clear();
         for (std::size_t k = 0, end = level.size(); k < end; ++k)
@@ -386,9 +327,8 @@ void BisectAndInvIter::bisect(const Band &band)
     for (const Block &block : m_blocks)
     {
         const Band view = blockBand(block);
-        const double pivmin = countPivmin(kEps, block.start.norm);
-        const Index belowLow = BandDispatch::count<double>(view, block.start.low, pivmin);
-        const Index belowHigh = BandDispatch::count<double>(view, block.start.high, pivmin);
+        const Index belowLow = BandDispatch::count<double>(view, block.start.low);
+        const Index belowHigh = BandDispatch::count<double>(view, block.start.high);
         if (belowLow != 0 || belowHigh != block.size())
         {
             Log::fail("BisectAndInvIter: the counts at the ends of Gershgorin's interval of rows " +
@@ -829,8 +769,6 @@ BisectAndInvIter::Isolation BisectAndInvIter::isolate(Index p, CountMemo &memo, 
     const Band band = blockBand(block);
     const Index i = p - block.first;
     const double norm = block.start.norm;
-    const DoubleDouble pivminDD(countPivmin(kEpsDD, norm));
-    const QuadDouble pivminQD(countPivmin(kEpsQD, norm));
     const QuadDouble limit(kIsolationLimit * norm);
     const QuadDouble floor(kIsolationFloor * norm);
     if (memo.size() > kCountMemoLimit)
@@ -858,12 +796,12 @@ BisectAndInvIter::Isolation BisectAndInvIter::isolate(Index p, CountMemo &memo, 
         if (quad)
         {
             ++statistics.countsQD;
-            below = BandDispatch::count<QuadDouble>(band, x, pivminQD);
+            below = BandDispatch::count<QuadDouble>(band, x);
         }
         else
         {
             ++statistics.countsDD;
-            below = BandDispatch::count<DoubleDouble>(band, rounded, pivminDD);
+            below = BandDispatch::count<DoubleDouble>(band, rounded);
         }
         memo.emplace(point, below);
         return below;
@@ -1003,13 +941,12 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
     if (distance >= kRefineGap * norm)
     {
         // Residual inverse iteration: the shift, narrowed with double-double counts, fixed.
-        const DoubleDouble pivminCount(countPivmin(kEpsDD, norm));
         const QuadDouble narrow(std::max(kRefineNarrowing * distance, kRefineFloor * norm));
         while (hi - lo > narrow)
         {
             const DoubleDouble middle = (lo + (hi - lo) * 0.5).toDoubleDouble();
             ++statistics.countsDD;
-            if (BandDispatch::count<DoubleDouble>(band, middle, pivminCount) > i)
+            if (BandDispatch::count<DoubleDouble>(band, middle) > i)
             {
                 hi = QuadDouble(middle);
             }
@@ -1054,8 +991,6 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
         ++statistics.quadDoubleVectors;
         const QuadDouble narrow(kRefineNarrowing * distance);
         const QuadDouble limit(kIsolationLimit * norm);
-        const DoubleDouble pivminDD(countPivmin(kEpsDD, norm));
-        const QuadDouble pivminQD(countPivmin(kEpsQD, norm));
         while (hi - lo > narrow)
         {
             QuadDouble middle = lo + (hi - lo) * 0.5;
@@ -1065,12 +1000,12 @@ void BisectAndInvIter::groupVector(Index p, const Isolation &isolation, double *
                 const DoubleDouble rounded = middle.toDoubleDouble();
                 middle = QuadDouble(rounded);
                 ++statistics.countsDD;
-                c = BandDispatch::count<DoubleDouble>(band, rounded, pivminDD);
+                c = BandDispatch::count<DoubleDouble>(band, rounded);
             }
             else
             {
                 ++statistics.countsQD;
-                c = BandDispatch::count<QuadDouble>(band, middle, pivminQD);
+                c = BandDispatch::count<QuadDouble>(band, middle);
             }
             if (c > i)
             {
