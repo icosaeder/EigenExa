@@ -1919,7 +1919,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
       - Unchanged results: the solver's digests (`benchmark_solver
         --digest`, BI2, the five cases of N6b1) the same bits as before.
       - *Reviewed (Kon): OK, all tests pass. Committed.*
-    - **N6b2c** *(done with R3c, for Kon's review)*: the stage's tests for
+    - **N6b2c** *(done with R3c)*: the stage's tests for
       h > 2. Stopped by a finding that concerns every h, h = 2 included.
       - Finding: the count is not backward stable for the inertia. The
         stage's tests (generated bands of `TestBands::direct` for every h
@@ -2265,7 +2265,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         - Results the same bits: the solver's digests equal R3a's.
         - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
           Committed.*
-      - **R3c** *(done; for Kon's review)*: N6b2c's tests of the stage for
+      - **R3c** *(done)*: N6b2c's tests of the stage for
         h > 2 (the changes made before the finding, brought onto R3b).
         - `tests/support/TestBands.hpp/.cpp`: `Band` of any h (`h`, `d`,
           `o[k-1][i] = T(i, i+k)` in place of e, f; `view()` for any h;
@@ -2313,6 +2313,71 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           of Z and w of the direct T is the same as on one,
           def91efe47ac7785. The run on six processes with two threads each
           (the new CTest) is left to Kon's machines.
+        - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
+          Committed. N6b2 complete.*
+    - **N6b3**: the reduction for h. Decided (Kon, 2026-12-25):
+      - Steps: **N6b3a** the reflectors by Householder column by column at
+        h = 2 only (the internals of `computeReflectors`; the change of the
+        numerics alone: h = 2's results change within rounding, the
+        digests change); **N6b3b** h at run time in the reduction (a
+        constructor argument, `PentaSolver` still passing 2): the tuple's
+        reflectors for any h, its compact WY T (h x h, from the betas and
+        U^T U, in `computeUpdateVectors`' allreduce), the update vectors and
+        the panel's update for h vectors, v := A u as h / 2 passes of the
+        pair kernel over a chunk in L1 (+ one vector for odd h; N6a2),
+        the band output, the first panel's base 2 + (n - 2) mod h; at h = 2
+        the same bits as N6b3a; tests for every supported h in
+        `test_reduction_invariants`, Q formed by the back-transformation of
+        that h; **N6b3c** the reduction's workspaceBytes(h), the chunks for
+        large h (N6a5), its time per h by `benchmark_solver`.
+      - The band output: e in h parts at stride lde, e[k lde + c] = T(c -
+        k - 1, c), k = 0 .. h - 1 (eigen_prd's convention; at h = 2 its two
+        parts); the back-transformation's betas are the last part.
+      - The block size rounded up to a multiple of h (48 fits every h up to
+        24; 64 at h = 32).
+      - Memory: the multiply's U u vectors per kernel panel of 256 columns
+        grow to h / 256 of the local matrix (6 % at h = 16, 12.5 % at 32,
+        0.8 % now): accepted for now, counted in the memory estimate,
+        revisited in N6c if h >= 16 wins.
+      - The statistic `dependentPairs` becomes `dependentColumns`.
+    - **N6b3a** *(done; for Kon's review)*: the pair's reflectors by
+      Householder column by column.
+      - `src/PentadiagonalReduction.cpp/.hpp`, `computeReflectors`: the
+        second column (global `column`, pivot row L - 1) first: the squared
+        norm of its rows 0 .. L - 2 (scaled by each process's local
+        maximum, as before), x(L - 1) and A(L, column) summed over the grid
+        column by grid column 0 and broadcast along the grid row (every
+        sum here so, every process the same bits); sigma_1, u_1, beta_1 as
+        before (u_1(L - 1) = x(L - 1) - sigma_1, beta_1 = -u_1(L - 1)
+        sigma_1); the first column reflected by it (u_1^T w_0 summed the
+        same way); its reflector from its rows 0 .. L - 2 (pivot L - 2),
+        its row L - 1 T's entry. Three sums per pair (two without a second
+        reflector) where the Gram matrix's two passes took two. The output
+        as before (e, m_c = diag(1 / beta), u in the panel and both
+        distributions), so the rest of the reduction and the
+        back-transformation are unchanged.
+      - C12's rules reduce to one: a part to eliminate of squared norm at
+        most (eps max |a_ij|)^2 is rounding residue, no reflector (u = 0,
+        beta = 1), the pivot entry T's entry as it is; `kDependence` and
+        the two passes gone. `dependentColumns()` counts such columns whose
+        part was not zero (an A already in the band counts none); the
+        solver's log line and the README, `benchmark_solver`'s comment
+        accordingly. A pair with L = 2 (the first panel's): the first
+        column has nothing to eliminate, no reflector (the Gram pair
+        reflected its single entry, a sign change).
+      - Results: `test_reduction_invariants` (all its families, the
+        dependent ones of C12 included; 30 CTests up to 20 processes) pass,
+        the worst values as before within a few per cent (two processes,
+        n = 1 .. 200, both orders and block sizes: ||AQ - QT|| at most
+        2.06e-15 against 2.09e-15 for the families; all ones 1.32e-14
+        against 1.52e-14, its ||Q^T Q - I|| 6.4e-14 against 3.1e-14, the
+        tolerance 5.3e-13 at n = 200; A already pentadiagonal now exactly
+        0, no reflector, against 3.9e-16). The solver's digests change
+        (BI2): n = 1500 np 1 741e14d0ba17133b / 67c2026ac1574062 (w / z),
+        np 4 7cba3316ce3c137b / 0b2356c7255b4403; 1200 degenerate
+        01cb8a23a38cd139 / 1e1e1878a5e2d086, cluster_1e-14
+        99c7882c87a12613 / 6535fb5b33f7b3c8; 900 double 03049ceff995efd0 /
+        a21791b9782fe30c.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

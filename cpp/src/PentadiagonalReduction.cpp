@@ -217,7 +217,46 @@ void PentadiagonalReduction::computeReflectors(Index base, Index column, double 
     // Local row of global row g, or -1 if another grid row owns it (eigen_owner_index).
     const auto ownRow = [this](Index g)
     {
-        return m_layout.rowOwner(g) == m_layout.myGridRow() ? m_layout.localRow(g) : Index{-1};
+        return g >= 0 && m_layout.rowOwner(g) == m_layout.myGridRow() ? m_layout.localRow(g) : Index{-1};
+    };
+    // The entry of global row g of a local vector on its owner, 0 elsewhere (summed over the grid column: the value).
+    const auto entryAt = [&ownRow](const double *x, Index g)
+    {
+        const Index local = ownRow(g);
+        return local >= 0 ? x[local] : 0.0;
+    };
+    // values summed over the grid column by grid column 0 and broadcast along the grid rows, so that every process
+    // has the same bits (as the reference's sums of the pair).
+    const auto sumOverGridColumn = [this](double *values, Index count)
+    {
+        m_timer.lap(m_timings.panel);
+        if (m_grid.myCol() == 0)
+        {
+            MPI::allreduceInPlace(values, count, MPI_SUM, m_grid.colComm());
+        }
+        MPI::bcast(values, count, 0, m_grid.rowComm());
+        m_timer.lap(m_timings.communication);
+    };
+    // The squared norm of the local rows 0 .. count - 1 of x, scaled by their largest magnitude (as the reference's
+    // sums of the pair, so that the squares neither overflow nor underflow before the scale is put back).
+    const auto squaredNorm = [](const double *x, Index count)
+    {
+        double scale = 0.0;
+        for (Index j = 0; j < count; ++j)
+        {
+            scale = std::max(scale, std::abs(x[j]));
+        }
+        if (scale == 0.0)
+        {
+            return 0.0;
+        }
+        double sum = 0.0;
+        for (Index j = 0; j < count; ++j)
+        {
+            const double t = x[j] / scale;
+            sum = sum + t * t;
+        }
+        return sum * (scale * scale);
     };
 
     // 1. Both panel columns to every process of the grid row (bcastw).
@@ -231,195 +270,74 @@ void PentadiagonalReduction::computeReflectors(Index base, Index column, double 
     std::copy(w0, w0 + rows, ux0);
     std::copy(w1, w1 + rows, ux1);
 
-    // 2. Twice: Gram matrix, modified Cholesky factorisation, orthogonalisation.
-    // values: t11, t12, t22, u0(L - 2), u0(L - 1), u1(L - 2), u1(L - 1), A(L, column)
-    // (the reference's u_t(1 .. 8); the last three only in the first pass).
-    double values[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    double r12 = 0.0;
-    double s11 = 0.0;
-    double s12 = 0.0;
-    double s22 = 0.0;
-    bool mask0 = false;  // the reference's mask(1): s22 != 0
-    bool mask1 = false;  // the reference's mask(2): t11 != 0
-    double entryLm1 = 0.0;  // u0(L - 1) when u1 = 0: T(L - 1, column - 1) as it is
-    bool firstPassCancelled = false;  // the first pass's s22 <= 0 (the reference decides differently there)
-    for (int pass = 0; pass < 2; ++pass)
-    {
-        const Index count = pass == 0 ? 8 : 5;
-        if (m_grid.myCol() == 0)
-        {
-            // Each process scales by its local maxima (the reference's global
-            // maximum is disabled, #if 0).
-            double u0 = 0.0;
-            double u1 = 0.0;
-            for (Index j = 0; j < rows; ++j)
-            {
-                u1 = std::max(u1, std::abs(ux1[j]));
-                u0 = std::max(u0, std::abs(ux0[j]));
-            }
-            if (u0 == 0.0)
-            {
-                u0 = 1.0;
-            }
-            if (u1 == 0.0)
-            {
-                u1 = 1.0;
-            }
-
-            double t11 = 0.0;
-            double t12 = 0.0;
-            double t22 = 0.0;
-            for (Index j = 0; j < rows; ++j)
-            {
-                const double t = ux1[j] / u1;
-                const double s = ux0[j] / u0;
-                t11 = t11 + t * t;
-                t12 = t12 + s * t;
-                t22 = t22 + s * s;
-            }
-            values[0] = t11 * (u1 * u1);
-            values[1] = t12 * (u1 * u0);
-            values[2] = t22 * (u0 * u0);
-
-            const Index rowM2 = ownRow(L - 2);
-            const Index rowM1 = ownRow(L - 1);
-            values[3] = rowM2 >= 0 ? ux0[rowM2] : 0.0;
-            values[4] = rowM1 >= 0 ? ux0[rowM1] : 0.0;
-            if (pass == 0)
-            {
-                const Index rowL = ownRow(L);
-                values[5] = rowM2 >= 0 ? ux1[rowM2] : 0.0;
-                values[6] = rowM1 >= 0 ? ux1[rowM1] : 0.0;
-                values[7] = rowL >= 0 ? w1[rowL] : 0.0;
-            }
-            m_timer.lap(m_timings.panel);
-            MPI::allreduceInPlace(values, count, MPI_SUM, m_grid.colComm());
-            m_timer.lap(m_timings.communication);
-        }
-        m_timer.lap(m_timings.panel);
-        MPI::bcast(values, count, 0, m_grid.rowComm());
-        m_timer.lap(m_timings.communication);
-
-        const double t11 = values[0];
-        const double t12 = values[1];
-        const double t22 = values[2];
-        // C12: u1 counts as zero also when its squared norm is at most m_negligible = (eps max |a_ij|)^2: such a
-        // vector is rounding residue (dropping it changes A by no more than rounding does), and reflecting it
-        // anyway led, step by step, to vectors so small that the scalars overflowed (the all-ones matrix).
-        // NaN compares false: it propagates.
-        if (t11 <= m_negligible)
-        {
-            mask1 = false;
-            s11 = 0.0;
-            s12 = 0.0;
-            s22 = t22;
-            if (pass == 0)
-            {
-                // C12: u1 = 0, no first reflector, so u0(L - 1) is T's entry (L - 1, column - 1) as it is and
-                // leaves u0, whose reflector then has the rows 0 .. L - 2 like every other.
-                entryLm1 = values[4];
-                const Index rowM1 = ownRow(L - 1);
-                if (rowM1 >= 0)
-                {
-                    ux0[rowM1] = 0.0;
-                }
-                values[4] = 0.0;
-            }
-        }
-        else
-        {
-            mask1 = true;
-            s11 = t11;
-            s12 = t12 / t11;
-            // Two statements, so that no FMA is formed (D18, rule 4): s22 as
-            // the reference's, bit for bit.
-            const double product = s12 * t12;
-            s22 = t22 - product;
-        }
-        // C12: only the last pass decides whether u0 is dependent on u1, from the Gram matrix of the vectors
-        // after the first pass. The first pass's s22 cancels (it is the remainder of t22 after the projection),
-        // and dropping u0 there lost remainders far above rounding (A0.1c). After the second pass u0 is dropped
-        // only if its norm fell below kDependence times its norm before ("twice is enough": then the vector
-        // after the first pass was rounding residue in the span of u1). NaN compares false: it propagates.
-        mask0 = pass == 0 || !(s22 <= kDependence * t22 || s22 <= m_negligible);
-        firstPassCancelled = firstPassCancelled || (pass == 0 && s22 <= 0.0);
-
-        // Multiply by R^-1 from the right.
-        if (mask1)
-        {
-            if (mask0)
-            {
-                for (Index j = 0; j < rows; ++j)
-                {
-                    ux0[j] = ux0[j] - s12 * ux1[j];
-                }
-                values[3] = values[3] - s12 * values[5];
-                values[4] = values[4] - s12 * values[6];
-            }
-        }
-        else
-        {
-            std::fill(ux1, ux1 + rows, 0.0);
-            values[5] = 0.0;
-            values[6] = 0.0;
-        }
-        if (!mask0)
-        {
-            std::fill(ux0, ux0 + rows, 0.0);
-            values[3] = 0.0;
-            values[4] = 0.0;
-        }
-
-        // R := R_new R_old: [1 s12; 0 1] [1 r12; 0 1] = [1 r12 + s12; 0 1].
-        r12 = r12 + s12;
-    }
-
-    if (!mask1 || !mask0 || firstPassCancelled)
-    {
-        ++m_dependentPairs;
-    }
-
-    // 3. The Householder reflectors.
-    const double r0 = std::sqrt(s22);
-    const double r1 = std::sqrt(s11);
-    double beta0 = 1.0;
+    // 2. The reflector of the second column (global column `column`): its rows 0 .. L - 2 onto its pivot row L - 1.
+    // values: the squared norm of the rows 0 .. L - 2, u1(L - 1), A(L, column) (the entry just below the band).
+    double first[3] = {squaredNorm(ux1, m_layout.localRowCount(L - 1)), entryAt(ux1, L - 1), entryAt(w1, L)};
+    sumOverGridColumn(first, 3);
+    // C12: a part to eliminate of squared norm at most m_negligible = (eps max |a_ij|)^2 is rounding residue:
+    // no reflector (u = 0, beta = 1), the part dropped and the pivot entry kept as T's entry. Reflecting it anyway
+    // led, step by step, to vectors so small that the scalars overflowed (the all-ones matrix). NaN compares false:
+    // it propagates.
+    const bool reflect1 = !(first[0] <= m_negligible);
+    double sigma1 = first[1];
     double beta1 = 1.0;
-    double sigma0 = 0.0;
-    double sigma1 = 0.0;
-    if (mask1)
+    if (reflect1)
     {
-        sigma1 = -std::copysign(r1, values[6]);
+        sigma1 = -std::copysign(std::sqrt(first[0] + first[1] * first[1]), first[1]);
+        const double pivot = first[1] - sigma1;
+        beta1 = -pivot * sigma1;
         const Index rowM1 = ownRow(L - 1);
         if (rowM1 >= 0)
         {
-            ux1[rowM1] = ux1[rowM1] - sigma1;
-        }
-        values[6] = values[6] - sigma1;
-        beta1 = -values[6] * sigma1;
-        if (mask0)
-        {
-            const double s = sigma1 * values[4] / beta1;
-            const Index rowsAbove = m_layout.localRowCount(L - 1);
-            for (Index j = 0; j < rowsAbove; ++j)
-            {
-                ux0[j] = ux0[j] + s * ux1[j];
-            }
-            values[3] = values[3] + s * values[5];
+            ux1[rowM1] = pivot;
         }
     }
-    if (mask0)
+    else
     {
-        sigma0 = -std::copysign(r0, values[3]);
+        std::fill(ux1, ux1 + rows, 0.0);
+        m_dependentColumns += first[0] > 0.0 ? 1 : 0;  // a part dropped, not one that was zero
+    }
+
+    // 3. The first column (global column - 1) reflected by the second's: w0 := w0 - u1 (u1^T w0) / beta1, rows < L.
+    if (reflect1)
+    {
+        double product = 0.0;
+        for (Index j = 0; j < rows; ++j)
+        {
+            product = product + ux1[j] * ux0[j];
+        }
+        sumOverGridColumn(&product, 1);
+        const double s = product / beta1;
+        for (Index j = 0; j < rows; ++j)
+        {
+            ux0[j] = ux0[j] - s * ux1[j];
+        }
+    }
+
+    // 4. Its reflector: the rows 0 .. L - 3 onto its pivot row L - 2; its row L - 1 is T's entry (L - 1, column - 1)
+    // now. values: the squared norm of the rows 0 .. L - 3, u0(L - 2), u0(L - 1).
+    double second[3] = {squaredNorm(ux0, m_layout.localRowCount(L - 2)), entryAt(ux0, L - 2), entryAt(ux0, L - 1)};
+    sumOverGridColumn(second, 3);
+    const bool reflect0 = !(second[0] <= m_negligible);
+    double sigma0 = second[1];
+    double beta0 = 1.0;
+    if (reflect0)
+    {
+        sigma0 = -std::copysign(std::sqrt(second[0] + second[1] * second[1]), second[1]);
+        const double pivot = second[1] - sigma0;
+        beta0 = -pivot * sigma0;
         const Index rowM2 = ownRow(L - 2);
         if (rowM2 >= 0)
         {
-            ux0[rowM2] = ux0[rowM2] - sigma0;
+            ux0[rowM2] = pivot;
         }
-        values[3] = values[3] - sigma0;
-        beta0 = -values[3] * sigma0;
     }
-    // u0(L - 1) is in T now (by the first reflector, or as it is), and so is A(L, column) (values[7]): the
-    // reflectors have the rows 0 .. L - 2 and 0 .. L - 1 (C12: also when u1 = 0).
+    else
+    {
+        std::fill(ux0, ux0 + rows, 0.0);
+        m_dependentColumns += second[0] > 0.0 ? 1 : 0;
+    }
+    // u0(L - 1) is in T now, and so is A(L, column): the reflectors have the rows 0 .. L - 2 and 0 .. L - 1.
     {
         const Index rowM1 = ownRow(L - 1);
         if (rowM1 >= 0)
@@ -434,9 +352,9 @@ void PentadiagonalReduction::computeReflectors(Index base, Index column, double 
         }
     }
 
-    // 4. The entries of T, and the scalars: [sigma0 0; 0 sigma1] [1 0; r12 1].
-    e[column - 1] = mask1 ? sigma1 * r12 : entryLm1;
-    e[column] = values[7];
+    // 5. The entries of T, and the scalars.
+    e[column - 1] = second[2];
+    e[column] = first[2];
     e[lde + column - 1] = sigma0;
     e[lde + column] = sigma1;
     m_c[0] = 1.0 / beta0;
@@ -444,7 +362,7 @@ void PentadiagonalReduction::computeReflectors(Index base, Index column, double 
     m_c[2] = 0.0;
     m_c[3] = 1.0 / beta1;
 
-    // 5. u into the panel and to the column distribution.
+    // 6. u into the panel and to the column distribution.
     std::copy(ux1, ux1 + rows, w1);
     std::copy(ux0, ux0 + rows, w0);
     m_timer.lap(m_timings.panel);
@@ -926,7 +844,7 @@ void PentadiagonalReduction::reduce(double *a, Index lda, double *d, double *e, 
     m_timer.lap(m_timings.communication);
     const double scale = std::numeric_limits<double>::epsilon() * largest;
     m_negligible = scale * scale;
-    m_dependentPairs = 0;
+    m_dependentColumns = 0;
 
     initialise(a, lda, d, e, lde);
     for (Index panel = panelCount() - 1; panel >= 0; --panel)

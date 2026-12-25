@@ -25,7 +25,9 @@
  * (cluster 1e-14 and degenerate spectra, step A0.1c); since the fix of step
  * C12 they are checked as every other matrix, and the inputs that also
  * failed (test_reduction_invariants, A0.1d) are here too: A already
- * tridiagonal, and the all-ones matrix (eigenvalues 0 and n).
+ * tridiagonal, and the all-ones matrix (eigenvalues 0 and n). Since N6b3a
+ * the reflectors are Householder's column by column, without the pairs'
+ * Gram matrix; the inputs stay.
  *
  * Tolerances (step A0.1c; optimisation.md 5.1, P5): 10 times the worst value
  * of each measure that either solver reached over all matrices, sizes and

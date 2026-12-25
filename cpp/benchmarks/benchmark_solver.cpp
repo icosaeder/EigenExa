@@ -52,7 +52,7 @@
  *   --log-timings    PentaSolver's Options::logTimings: the stages and their
  *                    parts are measured (the stage keys below), and after every
  *                    solve an INFO line with the stage times, one with the
- *                    reduction's dependent pairs (C12), with dc one with the
+ *                    reduction's dependent columns (C12, N6b3a), with dc one with the
  *                    deflation per level of merges (N4), with bi2 one with
  *                    BI2's statistics (blocks, paths, rounds)
  *   --bandwidth      after the solves (and peak_rss_mib), measure the memory

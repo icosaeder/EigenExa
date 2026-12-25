@@ -34,7 +34,9 @@
  * The reduction's dependent pairs (C12, found by A0.1c and this test):
  * nearly dependent pairs (cluster 1e-14, degenerate), A already tridiagonal
  * and the unscaled all-ones matrix failed here before the fix of step C12
- * (optimisation.md); they are checked as every other matrix.
+ * (optimisation.md); they are checked as every other matrix. Since N6b3a
+ * the reflectors are Householder's column by column, without the pairs'
+ * Gram matrix; the inputs stay.
  *
  * Tolerances (P5), in units of max(n, 32) eps, since the measures grow with
  * n: 10 times the worst value measured (Claude's sandbox, Netlib LAPACK; 1,
@@ -56,7 +58,7 @@
  * dependent pairs. The tolerance is 10, not 10 times 4.4: that would let
  * the flaw at A0.1c's size (cluster 1e-14, n = 65: 46) pass unmarked. To be
  * tightened again if the fix of the dependent pairs brings min(i, j) + 1
- * down.
+ * down (to be measured again after N6b3a's Householder reflectors).
  *
  * Runs, both grid orders: default n = 1, 2, 3, 7, 63, 64, 65, 130, 200,
  * rank 0 prints the worst values per matrix; "--n N": only that size, grid

@@ -526,7 +526,7 @@ scaling),
 `--eigenvalues FILE`, `--tol-residual`, `--tol-orthogonality`,
 `--check-samples K`, `--digest`, `--bandwidth` (the triad's memory
 bandwidth), `--log-timings` (stage times and
-statistics, among them the reduction's dependent pairs, C12, and the
+statistics, among them the reduction's dependent columns, C12 and N6b3a, and the
 D&C's deflation per level of merges, N4), `--spectrum FAMILY`
 (instead of the test matrix, a matrix with known eigenvalues from the
 tests' families, e.g. `cluster_1e-14`, `double`, `degenerate`,

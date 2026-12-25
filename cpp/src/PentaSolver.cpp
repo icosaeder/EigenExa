@@ -246,8 +246,8 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
         m_timings.reductionParts = reduction.timings();
         if (m_options.logTimings)
         {
-            Log::info("reduction n = " + std::to_string(n) + ": dependent pairs (C12) " +
-                          std::to_string(reduction.dependentPairs()),
+            Log::info("reduction n = " + std::to_string(n) + ": dependent columns " +
+                          std::to_string(reduction.dependentColumns()),
                       comm);
         }
     }

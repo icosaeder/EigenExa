@@ -93,16 +93,18 @@ private:
      * that H_k = I - u_k u_k^T / beta_k.
      */
     double m_c[4] = {0.0, 0.0, 0.0, 0.0};
-    /// C12: a squared norm of a pair's vector at most this counts as zero: (eps max |a_ij|)^2, set by reduce().
+    /**
+     * C12: a column's part to eliminate of squared norm at most this is
+     * rounding residue (no reflector): (eps max |a_ij|)^2, set by reduce().
+     */
     double m_negligible = 0.0;
     /**
-     * C12: the dependent pairs of the current reduce() (a vector counted as
-     * zero or dependent, or the first pass's s22 not positive), the same on
-     * every process; a statistic (dependentPairs()). Only for such a pair
-     * can the result differ from the reference's, which decides by exact
-     * zeros and takes sqrt of a negative s22.
+     * The dependent columns of the current reduce() (N6b3a; the dependent
+     * pairs of C12 before): columns whose part to eliminate was not zero
+     * but negligible, so dropped; the same on every process; a statistic
+     * (dependentColumns()).
      */
-    Index m_dependentPairs = 0;
+    Index m_dependentColumns = 0;
 
     /// Copies the reflectors from the row to the column distribution.
     VectorRedistribution m_redistribution;
@@ -179,49 +181,47 @@ private:
 
     /**
      * @brief The pair of Householder reflectors for the global columns
-     *        column - 1 and column of the panel that starts at @p base (the
-     *        reference's eigen_prd_compute_u, src/eigen_prd_t4x.F). Collective
-     *        over the grid; call from one thread.
+     *        column - 1 and column of the panel that starts at @p base, by
+     *        Householder column by column (N6b3a; until then the
+     *        reference's eigen_prd_compute_u, src/eigen_prd_t4x.F: the
+     *        pair's Gram matrix twice, with C12's rules for dependent
+     *        pairs). Collective over the grid; call from one thread.
      *
      * With L = column - 1, the pair's rows 0 .. L - 1 (the part above the
-     * band) are reduced to the band in one step:
+     * band) are reduced to the band, the second column first:
      *  1. the pair's panel columns (local rows up to ceil((L + 1) / rows))
      *     are broadcast along the grid row from their owners, so that every
      *     process of a grid row holds both;
-     *  2. twice (re-orthogonalisation): the Gram matrix
-     *     [t11 t12; t12 t22] of the pair (rows < L), computed by grid column
-     *     0 (each process scales by its local maximum, sums over the grid
-     *     column) and broadcast along the grid row; a modified Cholesky
-     *     factorisation [1 0; s12 1] diag(s11, s22) [1 s12; 0 1] and the
-     *     columns made orthogonal (u_0 := u_0 - s12 u_1); r12 accumulates
-     *     s12. The rules for dependent pairs (C12, replacing D23 and the
-     *     reference's tests for exact zeros):
-     *     - u_1 counts as zero if t11 <= m_negligible = (eps max |a_ij|)^2
-     *       (it is rounding residue); then there is no first reflector, and
-     *       u_0(L - 1) is T's entry (L - 1, column - 1) as it is
-     *       (taken out of u_0 in the first pass);
-     *     - only the second pass decides whether u_0 is dependent: u_0 := 0
-     *       and the second reflector dropped if s22 <= kDependence t22 of
-     *       that pass ("twice is enough": the vector after the first pass
-     *       was rounding residue in the span of u_1) or s22 <=
-     *       m_negligible. The first pass's s22 cancels and decides nothing;
-     *  3. the Householder vectors: sigma_1 = -sign(sqrt(s11), u_1(L - 1)),
-     *     u_1(L - 1) -= sigma_1, beta_1 = -u_1(L - 1) sigma_1; u_0 corrected
-     *     by u_1 (u_0 += sigma_1 u_0(L - 1) / beta_1 u_1); then sigma_0,
-     *     beta_0 from u_0(L - 2) the same way; u_0(L - 1) := 0 and
-     *     u_1(L) := 0 (also when u_1 = 0: the reflectors keep to the rows
-     *     0 .. column - 3 and 0 .. column - 2 that the back-transformation
-     *     reads);
-     *  4. e(column - 1) = sigma_1 r12 (or u_0(L - 1) when u_1 = 0),
-     *     e(column) = A(L, column) (the element just below the band),
-     *     e(lde + column - 1) = sigma_0, e(lde + column) = sigma_1;
-     *     m_c = diag(1 / beta_0, 1 / beta_1);
-     *  5. u back into the panel columns, and to the column distribution
+     *  2. the second column's reflector: x = its rows 0 .. L - 1, pivot row
+     *     L - 1; the squared norm of the rows 0 .. L - 2 (each process
+     *     scales by its local maximum), x(L - 1) and A(L, column) (the
+     *     element just below the band) summed over the grid column by grid
+     *     column 0 and broadcast along the grid row (so every process has the
+     *     same bits; so are all sums here); sigma_1 = -sign(||x||, x(L - 1)),
+     *     u_1 = x with u_1(L - 1) = x(L - 1) - sigma_1, beta_1 = -u_1(L - 1)
+     *     sigma_1, H_1 = I - u_1 u_1^T / beta_1;
+     *  3. the first column reflected by it: w_0 := w_0 - u_1 (u_1^T w_0) /
+     *     beta_1 on the rows 0 .. L - 1 (u_1^T w_0 summed as above);
+     *  4. its reflector the same way from its rows 0 .. L - 2 (pivot row
+     *     L - 2); its row L - 1 is T's entry (L - 1, column - 1);
+     *  C12's rule, the one left of it: a part to eliminate (the rows above
+     *  the pivot row) of squared norm at most m_negligible = (eps max
+     *  |a_ij|)^2 is rounding residue: no reflector (u = 0, beta = 1), the
+     *  pivot entry is T's entry as it is (counted in m_dependentColumns if
+     *  the part was not zero);
+     *  then u_0(L - 1) := 0 and u_1(L) := 0 (the reflectors keep to the
+     *  rows 0 .. column - 3 and 0 .. column - 2 that the back-transformation
+     *  reads);
+     *  5. e(column - 1) = w_0(L - 1), e(column) = A(L, column),
+     *     e(lde + column - 1) = sigma_0, e(lde + column) = sigma_1 (the
+     *     pivot entries where there is no reflector); m_c = diag(1 / beta_0,
+     *     1 / beta_1);
+     *  6. u back into the panel columns, and to the column distribution
      *     (m_uy, length L + 1; VectorRedistribution), with zero padding.
      * The reflectors are kept in m_ux, m_uy at the panel slots of the two
-     * columns. The arithmetic is the reference's, operation by operation;
-     * the results equal the reference's except for dependent pairs
-     * (those counted in m_dependentPairs).
+     * columns. Three sums over the grid column per pair (two without a
+     * second reflector), where the Gram matrix took two. The results equal
+     * the reference's within rounding, not bit for bit.
      */
     void computeReflectors(Index base, Index column, double *e, Index lde);
 
@@ -338,9 +338,6 @@ private:
      * this order, as the reference (which does not change the arithmetic).
      */
     void updateTrailingMatrix(double *a, Index lda, Index base, Index width);
-
-    /// C12: u0 counts as dependent on u1 if the second pass leaves it below this fraction of its squared norm.
-    static constexpr double kDependence = 0.5;
 
     /// Leading dimension of the vectors u and v (the reference's CSTAB_get_optdim(n / rows + 2, 6, 64, 96)).
     static Index vectorLeadingDimension(Index n, int gridRows);
@@ -504,8 +501,8 @@ public:
      */
     void reduce(double *a, Index lda, double *d, double *e, Index lde);
 
-    /// The dependent pairs of the last reduce() (C12; the same on every process): a statistic of the input.
-    Index dependentPairs() const { return m_dependentPairs; }
+    /// The dependent columns of the last reduce() (the same on every process): a statistic of the input.
+    Index dependentColumns() const { return m_dependentColumns; }
 
     /// The times of the parts of the last reduce() on this process (all 0 unless timed).
     const PentaSolver::ReductionTimings &timings() const { return m_timings; }
