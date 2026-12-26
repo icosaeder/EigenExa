@@ -41,11 +41,14 @@ namespace EigenExa
 class ProcessGrid;
 struct GridPlace;
 
-/// Row-to-column redistribution of pairs of vectors, for lengths up to a maximum; owns its buffers.
+/// Row-to-column redistribution of groups of vectors, for lengths up to a maximum; owns its buffers.
 class VectorRedistribution
 {
 private:
     const ProcessGrid &m_grid;
+
+    /// The most vectors redistributed together (the buffers' multiple).
+    Index m_maxVectors = 2;
 
     /// lcm(rows, cols): the period of the elements shared by two processes.
     Index m_period = 1;
@@ -56,7 +59,7 @@ private:
     /// The only grid row that shares elements with my grid column, or -1 if several do.
     int m_singleSource = -1;
 
-    std::vector<Index> m_counts;         ///< Per grid row: doubles it contributes (both vectors).
+    std::vector<Index> m_counts;         ///< Per grid row: doubles it contributes (all vectors).
     std::vector<Index> m_displacements;  ///< Per grid row: where its contribution starts in m_receive.
     std::vector<double> m_send;          ///< My contribution (Allgatherv only).
     std::vector<double> m_receive;       ///< All contributions of my grid column.
@@ -65,20 +68,25 @@ private:
     Index sharedCount(std::size_t row, Index length) const;
 
     /**
-     * Copies my elements shared with my grid column, g < length, from x0 and
-     * x1 to @p packed: first those of x0 in ascending g, then those of x1.
+     * Copies my elements shared with my grid column, g < length, from the
+     * @p count vectors x[k] to @p packed: those of x[0] in ascending g, then
+     * those of x[1], and so on.
      */
-    void pack(Index length, const double *x0, const double *x1, double *packed) const;
+    void pack(Index length, Index count, const double *const *x, double *packed) const;
+
+    /// The redistribution of @p count <= m_maxVectors vectors x[k] into y[k] (see rowsToColumns()).
+    void redistribute(Index length, Index count, const double *const *x, double *const *y);
 
 public:
     /**
-     * @brief Prepares redistributions of vectors of up to @p maxLength
-     *        elements on @p grid (which must outlive this object).
+     * @brief Prepares redistributions of up to @p maxVectors vectors at a
+     *        time, of up to @p maxLength elements, on @p grid (which must
+     *        outlive this object).
      */
-    VectorRedistribution(const ProcessGrid &grid, Index maxLength);
+    VectorRedistribution(const ProcessGrid &grid, Index maxLength, Index maxVectors = 2);
 
-    /// The bytes it allocates for vectors of up to @p maxLength (a bound: m_send counted always).
-    static std::size_t workspaceBytes(const GridPlace &grid, Index maxLength);
+    /// The bytes it allocates for up to @p maxVectors vectors of up to @p maxLength (a bound: m_send counted always).
+    static std::size_t workspaceBytes(const GridPlace &grid, Index maxLength, Index maxVectors = 2);
 
     VectorRedistribution(const VectorRedistribution &) = delete;
     VectorRedistribution &operator=(const VectorRedistribution &) = delete;
@@ -102,6 +110,15 @@ public:
      *                least ceil(length / cols)).
      */
     void rowsToColumns(Index length, const double *x0, const double *x1, double *y0, double *y1);
+
+    /**
+     * @brief The same for @p count vectors at a stride (N6b3b): y_k := x_k,
+     *        k = 0 .. count - 1, with x_k at x + k ldx and y_k at y + k ldy;
+     *        one message for all of them, laid out as the pair's (count = 2
+     *        is the pair's redistribution, the same messages and results).
+     * @param count  1 <= count <= the constructor's maxVectors.
+     */
+    void rowsToColumns(Index length, Index count, const double *x, Index ldx, double *y, Index ldy);
 
     /**
      * @brief Zeroes the padding of a row-distributed vector of global length

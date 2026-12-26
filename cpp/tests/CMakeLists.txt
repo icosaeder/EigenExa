@@ -270,6 +270,25 @@ endfunction()
 add_executable(test_reduction_invariants test_reduction_invariants.cpp)
 target_link_libraries(test_reduction_invariants PRIVATE eigenexa_test_support)
 eigenexa_add_grid_test(reduction_invariants test_reduction_invariants)
+# Every supported h > 2 (--wide; N6b3b): a 1 x 1, a 2 x 2 and a 2 x 3 grid (with two threads each); in the sandbox
+# 30, 47 and 79 s.
+foreach(_config IN ITEMS "1;1" "4;1" "6;2")
+    list(GET _config 0 _np)
+    list(GET _config 1 _threads)
+    if(_threads EQUAL 1)
+        set(_name reduction_invariants.wide.np${_np})
+    else()
+        set(_name reduction_invariants.wide.np${_np}.threads${_threads})
+    endif()
+    math(EXPR _processors "${_np} * ${_threads}")
+    add_test(NAME ${_name}
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${_np}
+                     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_reduction_invariants> ${MPIEXEC_POSTFLAGS} --wide)
+    set_tests_properties(${_name} PROPERTIES
+        PROCESSORS ${_processors}
+        ENVIRONMENT "OMP_NUM_THREADS=${_threads};OMP_WAIT_POLICY=passive"
+        TIMEOUT 900)
+endforeach()
 
 # --- Digests of results, to compare builds bit for bit (support/Digest.hpp; step 6.2).
 # --- The integer width of the linked libraries (src/IntegerWidth.hpp; D32).

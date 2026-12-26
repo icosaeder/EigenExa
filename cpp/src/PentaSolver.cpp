@@ -234,14 +234,14 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
     const int scaleExponent = Scaling::scaleMatrix(*m_grid, n, a, lda);
     stageTimer.lap(m_timings.scaling);
 
-    // Reduction to pentadiagonal form: diagonal d, subdiagonals in e (two
-    // parts of length lde, a multiple of 4 as in the reference: nme); the
-    // reflectors of Q stay in A.
+    // Reduction to pentadiagonal form (half-bandwidth kHalfBandwidth): diagonal d, subdiagonals in e (h parts of
+    // length lde, a multiple of 4 as in the reference: nme); the reflectors of Q stay in A.
     const Index lde = Math::roundUp(n, 4);
     std::vector<double> d(static_cast<std::size_t>(n));
-    std::vector<double> e(static_cast<std::size_t>(2 * lde));
+    std::vector<double> e(static_cast<std::size_t>(kHalfBandwidth * lde));
     {
-        PentadiagonalReduction reduction(*m_grid, n, m_options.reductionBlockSize, m_options.logTimings);
+        PentadiagonalReduction reduction(*m_grid, n, m_options.reductionBlockSize, kHalfBandwidth,
+                                         m_options.logTimings);
         reduction.reduce(a, lda, d.data(), e.data(), lde);
         m_timings.reductionParts = reduction.timings();
         if (m_options.logTimings)
@@ -312,10 +312,10 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
     stageTimer.lap(m_timings.pentaEigenproblem);
 
     // Back-transformation: Z := Q Z, with the reflectors left in A and the
-    // second half of e (normalised in place).
+    // last part of e (normalised in place).
     BackTransformation backTransformation(*m_grid, n, m_options.backTransformBlockSize, kHalfBandwidth,
                                           m_options.logTimings);
-    backTransformation.apply(a, lda, &e[static_cast<std::size_t>(lde)], z, ldz);
+    backTransformation.apply(a, lda, &e[static_cast<std::size_t>((kHalfBandwidth - 1) * lde)], z, ldz);
     m_timings.backTransformationParts = backTransformation.timings();
     stageTimer.lap(m_timings.backTransformation);
 

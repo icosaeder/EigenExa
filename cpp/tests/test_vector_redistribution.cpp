@@ -19,6 +19,10 @@
  *    hold f0(g), f1(g) at local column g div cols, zeros up to
  *    ceil(length / cols), and are untouched beyond;
  *  - padRows / padColumns zero exactly [localCount, ceil(length / p)).
+ *  - rowsToColumns of kMaxVectors-vector groups at a stride (N6b3b), for
+ *    1, 2, 3 and kMaxVectors vectors, the same lengths: y_v holds
+ *    f0(g) + v at local column g div cols, zeros up to ceil(length / cols),
+ *    and is untouched beyond; for two vectors bit for bit the pair's.
  *
  * With the Fortran reference, additionally bit for bit:
  *  - the diagonal enumeration equals eigen_diag_loop_info(1, lend) for
@@ -61,6 +65,9 @@ private:
     /// Distinct test values of the two vectors.
     static double f0(Index g) { return 1.0 + 0.125 * static_cast<double>(g); }
     static double f1(Index g) { return -3.0 - 0.0625 * static_cast<double>(g); }
+
+    /// The most vectors of a strided group in the test.
+    static constexpr Index kMaxVectors = 5;
 
     /// SolverLayout::firstDiagonal for all grids up to 12 x 12.
     static void checkFirstDiagonal()
@@ -238,6 +245,63 @@ private:
 #endif
     }
 
+    /// rowsToColumns of @p count vectors at a stride for one length (and, for two, against the pair's).
+    static void checkStrided(const ProcessGrid &grid, VectorRedistribution &redistribution, Index length,
+                             Index count, const std::string &where)
+    {
+        const SolverLayout layout(length, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), 128);
+        const Index colsCommon = Math::ceilDiv(length, grid.cols());
+        const Index localRows = layout.localRowCount(length);
+        const Index localCols = layout.localColCount(length);
+        const std::string at = where + ", " + std::to_string(count) + " vectors, length = " + std::to_string(length);
+
+        const Index ldx = length + grid.cols() + 8;
+        const Index ldy = colsCommon + 8;
+        std::vector<double> x(static_cast<std::size_t>(ldx * count), kMarker);
+        std::vector<double> y(static_cast<std::size_t>(ldy * count), kMarker);
+        for (Index v = 0; v < count; ++v)
+        {
+            for (Index i = 0; i < localRows; ++i)
+            {
+                x[static_cast<std::size_t>(i + v * ldx)] = f0(layout.globalRow(i)) + static_cast<double>(v);
+            }
+        }
+        redistribution.rowsToColumns(length, count, x.data(), ldx, y.data(), ldy);
+
+        bool valuesOk = true, paddingOk = true, beyondOk = true;
+        for (Index v = 0; v < count; ++v)
+        {
+            for (Index j = 0; j < ldy; ++j)
+            {
+                const double value = y[static_cast<std::size_t>(j + v * ldy)];
+                if (j < localCols)
+                {
+                    valuesOk = valuesOk && value == f0(layout.globalCol(j)) + static_cast<double>(v);
+                }
+                else if (j < colsCommon)
+                {
+                    paddingOk = paddingOk && value == 0.0;
+                }
+                else
+                {
+                    beyondOk = beyondOk && value == kMarker;
+                }
+            }
+        }
+        Checks::check(valuesOk, at + ": strided rowsToColumns values");
+        Checks::check(paddingOk, at + ": strided rowsToColumns padding not zero");
+        Checks::check(beyondOk, at + ": strided rowsToColumns wrote beyond the common local length");
+
+        if (count == 2)
+        {
+            std::vector<double> y0(static_cast<std::size_t>(ldy), kMarker), y1(static_cast<std::size_t>(ldy), kMarker);
+            redistribution.rowsToColumns(length, x.data(), &x[static_cast<std::size_t>(ldx)], y0.data(), y1.data());
+            Checks::check(Checks::sameBits(y0.data(), y.data(), ldy) &&
+                              Checks::sameBits(y1.data(), &y[static_cast<std::size_t>(ldy)], ldy),
+                          at + ": strided rowsToColumns differs from the pair's");
+        }
+    }
+
 public:
     VectorRedistributionTest() = delete;
 
@@ -274,10 +338,14 @@ public:
                 allgatherv = std::gcd(rows, cols) < rows;
                 const std::string where = std::string("order ") + order;
                 checkDiagonals(grid, where);
-                VectorRedistribution redistribution(grid, lengths.back());
+                VectorRedistribution redistribution(grid, lengths.back(), kMaxVectors);
                 for (const Index length : lengths)
                 {
                     checkLength(grid, redistribution, length, where);
+                    for (const Index count : {Index{1}, Index{2}, Index{3}, kMaxVectors})
+                    {
+                        checkStrided(grid, redistribution, length, count, where);
+                    }
                 }
             }
 #if EIGENEXA_TEST_WITH_REFERENCE

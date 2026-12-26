@@ -3,10 +3,10 @@
  * @brief The reduction and the back-transformation by their invariants,
  *        without the reference (optimisation.md, 5.1, P4, step A0.1d).
  *
- * 1. Reduction with back-transformation. A is reduced to the pentadiagonal
- *    T (PentadiagonalReduction), the back-transformation is applied to
- *    Z = I, which gives Q explicitly; then, with A, Q and T gathered on
- *    every process:
+ * 1. Reduction with back-transformation. A is reduced to the band T of
+ *    half-bandwidth h (PentadiagonalReduction; h = 2 unless "--wide" or
+ *    "--h"), the back-transformation of that h is applied to Z = I, which
+ *    gives Q explicitly; then, with A, Q and T gathered on every process:
  *     - ||A Q - Q T||_F / ||A||_F, and the column of Q where it is largest;
  *     - ||Q^T Q - I||_F;
  *     - trace and Frobenius norm of T against A's (relative to ||A||_F);
@@ -15,16 +15,17 @@
  *       relative to max |lambda|.
  *    The matrices: every family of Spectrum::families() (seed 1), MinMatrix,
  *    the random test matrix (TestMatrix, seed 1), and special inputs: zero,
- *    all ones, A already pentadiagonal, A already tridiagonal. Block sizes:
- *    reduction 48 and back-transformation 128 (PentaSolver's defaults), and
- *    4 and 16.
+ *    all ones, A already in the band ("band"), A already tridiagonal. Block
+ *    sizes: reduction 48 and back-transformation 128 (PentaSolver's
+ *    defaults), and 4 and 16 (the reduction's rounded up to a multiple of
+ *    h).
  * 2. Back-transformation alone, with arbitrary reflectors: the columns of a
- *    test matrix (seed 7) as reflectors v_i (rows 0 .. i - 2 of column i),
+ *    test matrix (seed 7) as reflectors v_i (rows 0 .. i - h of column i),
  *    their scalars chosen so that every reflector I + beta_i v_i v_i^T is
  *    orthogonal (beta_i = -2 / ||v_i||^2, passed as the reduction would:
- *    sigma_i = -||v_i||^2 / (2 v_i(i - 2))); Q from Z = I. Checks: Q
+ *    sigma_i = -||v_i||^2 / (2 v_i(i - h))); Q from Z = I. Checks: Q
  *    orthogonal, and Q equal to the product of the reflectors formed
- *    serially, one by one in the stage's order (column 2 first, column
+ *    serially, one by one in the stage's order (column h first, column
  *    n - 1 last), to within kSerialTolerance. Block sizes 1, 5, 16, 128.
  * 3. The reduction's T does not depend on the number of threads (C2): the
  *    random test matrix, n = 130 and 1000 (block sizes 48 and 4), reduced
@@ -61,11 +62,15 @@
  *
  * Runs, both grid orders: default n = 1, 2, 3, 7, 63, 64, 65, 130, 200,
  * rank 0 prints the worst values per matrix; "--n N": only that size, grid
- * order 'C', one line per matrix and block sizes.
+ * order 'C', one line per matrix and block sizes. h = 2 by default; "--h H"
+ * that h; "--wide" (N6b3b; CTests reduction_invariants.wide.*) every h > 2
+ * of SupportedHalfBandwidths (BandKernels.hpp), each with the tolerances
+ * above (the same units of max(n, 32) eps for every h).
  *
  * Returns 0 on every rank if all checks pass.
  */
 #include "BackTransformation.hpp"
+#include "BandKernels.hpp"
 #include "Checks.hpp"
 #include "KnownSpectrum.hpp"
 #include "Lapack.hpp"
@@ -81,6 +86,7 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -101,7 +107,6 @@ class ReductionInvariantsTest
 {
 private:
     static constexpr double kEps = std::numeric_limits<double>::epsilon();
-    static constexpr Index kHalfBandwidth = 2;
     // Tolerances in units of max(n, kFloorRows) eps (see the file comment).
     static constexpr double kSimilarityTolerance = 5.0;     ///< ||A Q - Q T||_F / ||A||_F
     static constexpr double kOrthogonalityTolerance = 12.0; ///< ||Q^T Q - I||_F
@@ -116,6 +121,8 @@ private:
     static constexpr std::uint64_t kReflectorSeed = 7;
 
     static inline int m_rank = 0;
+    /// The half-bandwidth h of the current run.
+    static inline Index m_h = 2;
 
     /// A test matrix: its name, its eigenvalues (empty: by dsyevd), a function of the global indices.
     struct Matrix
@@ -201,8 +208,8 @@ private:
                        }});
         all.push_back(byElements("zero", [](Index, Index) { return 0.0; }));
         all.push_back(byElements("all ones", [](Index, Index) { return 1.0; }));
-        all.push_back(byElements("pentadiagonal", [](Index i, Index j) {
-            return j - i <= kHalfBandwidth ? TestMatrix::element(kSeed, j, i) : 0.0;
+        all.push_back(byElements("band", [](Index i, Index j) {
+            return j - i <= m_h ? TestMatrix::element(kSeed, j, i) : 0.0;
         }));
         all.push_back(byElements("tridiagonal", [](Index i, Index j) {
             return j - i <= 1 ? TestMatrix::element(kSeed, j, i) : 0.0;
@@ -269,27 +276,21 @@ private:
 
         const Index lde = Math::roundUp(std::max<Index>(n, 1), 4);
         std::vector<double> d(static_cast<std::size_t>(n));
-        std::vector<double> e(static_cast<std::size_t>(2 * lde), 0.0);
+        std::vector<double> e(static_cast<std::size_t>(m_h * lde), 0.0);
         {
-            PentadiagonalReduction reduction(grid, n, std::min(sizes.reduction, std::max<Index>(n, 2)), false);
+            PentadiagonalReduction reduction(grid, n, std::min(sizes.reduction, std::max<Index>(n, 2)), m_h, false);
             reduction.reduce(a.data(), ld, d.data(), e.data(), lde);
         }
-        // T, dense: T(c - 1, c) = e(c), T(c - 2, c) = e(lde + c).
+        // T, dense: T(c - k - 1, c) = e(k lde + c).
         std::vector<double> t(static_cast<std::size_t>(n * n), 0.0);
         for (Index c = 0; c < n; ++c)
         {
             t[static_cast<std::size_t>(c + c * n)] = d[static_cast<std::size_t>(c)];
-            if (c >= 1)
+            for (Index k = 0, parts = std::min(m_h, c); k < parts; ++k)
             {
-                const double value = e[static_cast<std::size_t>(c)];
-                t[static_cast<std::size_t>(c - 1 + c * n)] = value;
-                t[static_cast<std::size_t>(c + (c - 1) * n)] = value;
-            }
-            if (c >= 2)
-            {
-                const double value = e[static_cast<std::size_t>(lde + c)];
-                t[static_cast<std::size_t>(c - 2 + c * n)] = value;
-                t[static_cast<std::size_t>(c + (c - 2) * n)] = value;
+                const double value = e[static_cast<std::size_t>(k * lde + c)];
+                t[static_cast<std::size_t>(c - k - 1 + c * n)] = value;
+                t[static_cast<std::size_t>(c + (c - k - 1) * n)] = value;
             }
         }
 
@@ -304,8 +305,8 @@ private:
             }
         }
         {
-            BackTransformation backTransformation(grid, n, sizes.backTransformation, kHalfBandwidth, false);
-            std::vector<double> beta(e.begin() + lde, e.begin() + lde + n);
+            BackTransformation backTransformation(grid, n, sizes.backTransformation, m_h, false);
+            std::vector<double> beta(e.begin() + (m_h - 1) * lde, e.begin() + (m_h - 1) * lde + n);
             backTransformation.apply(a.data(), ld, beta.data(), q.data(), ld);
         }
         const std::vector<double> fullQ = gatherFull(grid, layout, q.data(), ld);
@@ -323,7 +324,7 @@ private:
             for (Index i = 0; i < n; ++i)
             {
                 double qt = 0.0;
-                for (Index k = std::max<Index>(0, j - kHalfBandwidth), last = std::min(n - 1, j + kHalfBandwidth);
+                for (Index k = std::max<Index>(0, j - m_h), last = std::min(n - 1, j + m_h);
                      k <= last; ++k)
                 {
                     qt += fullQ[static_cast<std::size_t>(i + k * n)] * t[static_cast<std::size_t>(k + j * n)];
@@ -408,18 +409,18 @@ private:
 
     // ---- 3. T independent of the number of threads -------------------------------------
 
-    /// T (d, then both parts of e) of the random test matrix of size @p n, reduced with @p threads threads.
+    /// T (d, then the h parts of e) of the random test matrix of size @p n, reduced with @p threads threads.
     static std::vector<double> reduceWithThreads(Index n, Index blockSize, int threads)
     {
         const ProcessGrid grid(MPI_COMM_WORLD, GridOrder::ColumnMajor);
         const LocalLayout layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), blockSize);
         const Index ld = layout.ld();
         std::vector<double> a = TestMatrix::local(n, kSeed, layout, ld);
-        std::vector<double> de(static_cast<std::size_t>(3 * n), 0.0);  // d, e, then e's second part at lde = n
+        std::vector<double> de(static_cast<std::size_t>((1 + m_h) * n), 0.0);  // d, then e's parts at lde = n
         const int saved = omp_get_max_threads();
         omp_set_num_threads(threads);
         {
-            PentadiagonalReduction reduction(grid, n, blockSize, false);
+            PentadiagonalReduction reduction(grid, n, blockSize, m_h, false);
             reduction.reduce(a.data(), ld, de.data(), &de[static_cast<std::size_t>(n)], n);
         }
         omp_set_num_threads(saved);
@@ -434,10 +435,10 @@ private:
         const ProcessGrid grid(MPI_COMM_WORLD, gridOrder);
         const LocalLayout layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), blockSize);
         const Index ld = layout.ld();
-        // Reflector i: rows 0 .. i - 2 of column i of the test matrix; the rows below are zero, as the reduction
-        // leaves them (the blocks read row i - 1 too).
+        // Reflector i: rows 0 .. i - h of column i of the test matrix; the rows below are zero, as the reduction
+        // leaves them (the blocks read row i - h + 1 too).
         const auto entry = [](Index i, Index j) {
-            return i + kHalfBandwidth <= j ? TestMatrix::element(kReflectorSeed, i, j) : 0.0;
+            return i + m_h <= j ? TestMatrix::element(kReflectorSeed, i, j) : 0.0;
         };
         std::vector<double> a(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
         for (Index jl = 0, cols = layout.localCols(); jl < cols; ++jl)
@@ -447,17 +448,17 @@ private:
                 a[static_cast<std::size_t>(il + jl * ld)] = entry(layout.globalRow(il), layout.globalCol(jl));
             }
         }
-        // sigma_i = -||v_i||^2 / (2 v_i(i - 2)): the stage's beta_i = 1 / (v_i(i - 2) sigma_i) = -2 / ||v_i||^2.
+        // sigma_i = -||v_i||^2 / (2 v_i(i - h)): the stage's beta_i = 1 / (v_i(i - h) sigma_i) = -2 / ||v_i||^2.
         std::vector<double> sigma(static_cast<std::size_t>(n), 0.0);
         std::vector<double> scalar(static_cast<std::size_t>(n), 0.0);
-        for (Index i = kHalfBandwidth; i < n; ++i)
+        for (Index i = m_h; i < n; ++i)
         {
             double squares = 0.0;
-            for (Index r = 0; r <= i - kHalfBandwidth; ++r)
+            for (Index r = 0; r <= i - m_h; ++r)
             {
                 squares += entry(r, i) * entry(r, i);
             }
-            sigma[static_cast<std::size_t>(i)] = -squares / (2.0 * entry(i - kHalfBandwidth, i));
+            sigma[static_cast<std::size_t>(i)] = -squares / (2.0 * entry(i - m_h, i));
             scalar[static_cast<std::size_t>(i)] = -2.0 / squares;
         }
         std::vector<double> q(static_cast<std::size_t>(ld * layout.colCapacity()), 0.0);
@@ -470,21 +471,21 @@ private:
             }
         }
         {
-            BackTransformation backTransformation(grid, n, blockSize, kHalfBandwidth, false);
+            BackTransformation backTransformation(grid, n, blockSize, m_h, false);
             std::vector<double> beta = sigma;
             backTransformation.apply(a.data(), ld, beta.data(), q.data(), ld);
         }
         const std::vector<double> fullQ = gatherFull(grid, layout, q.data(), ld);
 
-        // Serially: Z := I; for i = 2 .. n - 1: Z := (I + scalar_i v_i v_i^T) Z.
+        // Serially: Z := I; for i = h .. n - 1: Z := (I + scalar_i v_i v_i^T) Z.
         std::vector<double> z(static_cast<std::size_t>(n * n), 0.0);
         for (Index i = 0; i < n; ++i)
         {
             z[static_cast<std::size_t>(i + i * n)] = 1.0;
         }
-        for (Index i = kHalfBandwidth; i < n; ++i)
+        for (Index i = m_h; i < n; ++i)
         {
-            const Index length = i - kHalfBandwidth + 1;
+            const Index length = i - m_h + 1;
             for (Index j = 0; j < n; ++j)
             {
                 double product = 0.0;
@@ -530,36 +531,16 @@ private:
         return std::to_string(sizes.reduction) + "/" + std::to_string(sizes.backTransformation);
     }
 
-public:
-    ReductionInvariantsTest() = delete;
-
-    /// Runs all checks; returns the exit code.
-    static int run(int argc, char **argv)
+    /// Sections 1 to 3 for the current h (m_h); @p onlyN > 0: only that size.
+    static void runHalfBandwidth(Index onlyN, const std::vector<GridOrder> &orders, const std::vector<Index> &sizes)
     {
-        int provided = MPI_THREAD_SINGLE;
-        MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
-        MPI_Comm_rank(MPI_COMM_WORLD, &m_rank);
-
-        Index onlyN = 0;
-        for (int i = 1; i + 1 < argc; ++i)
-        {
-            if (std::strcmp(argv[i], "--n") == 0)
-            {
-                onlyN = std::atoll(argv[++i]);
-            }
-        }
-        const std::vector<GridOrder> orders =
-            onlyN > 0 ? std::vector<GridOrder>{GridOrder::ColumnMajor}
-                      : std::vector<GridOrder>{GridOrder::ColumnMajor, GridOrder::RowMajor};
-        const std::vector<Index> sizes =
-            onlyN > 0 ? std::vector<Index>{onlyN} : std::vector<Index>{1, 2, 3, 7, 63, 64, 65, 130, 200};
-
         // 1. Reduction with back-transformation.
         std::vector<std::string> order;
         std::map<std::string, Measures> worst;
         if (m_rank == 0 && onlyN > 0)
         {
-            std::printf("reduction with back-transformation, n = %lld\n", static_cast<long long>(onlyN));
+            std::printf("reduction with back-transformation, h = %lld, n = %lld\n", static_cast<long long>(m_h),
+                        static_cast<long long>(onlyN));
             printHeader();
         }
         for (const GridOrder gridOrder : orders)
@@ -576,8 +557,8 @@ public:
                     {
                         const Measures m = reduceAndMeasure(gridOrder, matrix, n, blocks);
                         check(m, n,
-                              matrix.name + ", blocks " + blocksName(blocks) + ", order " +
-                                  ProcessGrid::orderLetter(gridOrder) + ", n = " + std::to_string(n));
+                              matrix.name + ", h = " + std::to_string(m_h) + ", blocks " + blocksName(blocks) +
+                                  ", order " + ProcessGrid::orderLetter(gridOrder) + ", n = " + std::to_string(n));
                         worst[matrix.name].include(m);
                         if (m_rank == 0 && onlyN > 0)
                         {
@@ -590,10 +571,10 @@ public:
         }
         if (m_rank == 0 && onlyN == 0)
         {
-            std::printf("reduction with back-transformation, worst values over n = 1 .. 200, both grid orders "
-                        "and block sizes (tolerances %.0f, %.0f, %.0f, %.0f, %.0f times max(n, %lld) eps):\n",
-                        kSimilarityTolerance, kOrthogonalityTolerance, kTraceTolerance, kNormTolerance,
-                        kEigenvalueTolerance, static_cast<long long>(kFloorRows));
+            std::printf("reduction with back-transformation, h = %lld, worst values over n = 1 .. 200, both grid "
+                        "orders and block sizes (tolerances %.0f, %.0f, %.0f, %.0f, %.0f times max(n, %lld) eps):\n",
+                        static_cast<long long>(m_h), kSimilarityTolerance, kOrthogonalityTolerance, kTraceTolerance,
+                        kNormTolerance, kEigenvalueTolerance, static_cast<long long>(kFloorRows));
             printHeader();
             for (const std::string &matrix : order)
             {
@@ -611,9 +592,9 @@ public:
                 for (const Index blockSize : {1, 5, 16, 128})
                 {
                     const auto [serial, orthogonality] = backTransformationAlone(gridOrder, n, blockSize);
-                    const std::string where = "back-transformation alone, block size " + std::to_string(blockSize) +
-                                              ", order " + ProcessGrid::orderLetter(gridOrder) +
-                                              ", n = " + std::to_string(n);
+                    const std::string where = "back-transformation alone, h = " + std::to_string(m_h) +
+                                              ", block size " + std::to_string(blockSize) + ", order " +
+                                              ProcessGrid::orderLetter(gridOrder) + ", n = " + std::to_string(n);
                     Checks::check(serial <= tolerance(kSerialTolerance, n),
                                   where + format(": max |Q - Q_serial| %.2e", serial) +
                                       format(", tolerance %.2e", tolerance(kSerialTolerance, n)));
@@ -627,10 +608,10 @@ public:
         }
         if (m_rank == 0)
         {
-            std::printf("back-transformation alone (block sizes 1, 5, 16, 128): max |Q - Q_serial| %.2e, "
+            std::printf("back-transformation alone, h = %lld (block sizes 1, 5, 16, 128): max |Q - Q_serial| %.2e, "
                         "||Q^T Q - I|| %.2e (tolerances %.0f and %.0f times max(n, %lld) eps)\n",
-                        worstSerial, worstOrthogonality, kSerialTolerance, kOrthogonalityTolerance,
-                        static_cast<long long>(kFloorRows));
+                        static_cast<long long>(m_h), worstSerial, worstOrthogonality, kSerialTolerance,
+                        kOrthogonalityTolerance, static_cast<long long>(kFloorRows));
         }
 
         // 3. T independent of the number of threads.
@@ -640,9 +621,70 @@ public:
             {
                 Checks::check(Checks::sameBits(reduceWithThreads(n, blockSize, 1),
                                                reduceWithThreads(n, blockSize, omp_get_max_threads())),
-                              "T with 1 and " + std::to_string(omp_get_max_threads()) + " threads, n = " +
-                                  std::to_string(n) + ", block size " + std::to_string(blockSize) +
-                                  ": not bit for bit equal");
+                              "T with 1 and " + std::to_string(omp_get_max_threads()) + " threads, h = " +
+                                  std::to_string(m_h) + ", n = " + std::to_string(n) + ", block size " +
+                                  std::to_string(blockSize) + ": not bit for bit equal");
+            }
+        }
+    }
+
+public:
+    ReductionInvariantsTest() = delete;
+
+    /// Runs all checks; returns the exit code.
+    static int run(int argc, char **argv)
+    {
+        int provided = MPI_THREAD_SINGLE;
+        MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
+        MPI_Comm_rank(MPI_COMM_WORLD, &m_rank);
+
+        Index onlyN = 0;
+        Index onlyH = 0;
+        bool wide = false;
+        for (int i = 1; i < argc; ++i)
+        {
+            if (std::strcmp(argv[i], "--wide") == 0)
+            {
+                wide = true;
+            }
+            else if (i + 1 < argc && std::strcmp(argv[i], "--n") == 0)
+            {
+                onlyN = std::atoll(argv[++i]);
+            }
+            else if (i + 1 < argc && std::strcmp(argv[i], "--h") == 0)
+            {
+                onlyH = std::atoll(argv[++i]);
+            }
+        }
+        const std::vector<GridOrder> orders =
+            onlyN > 0 ? std::vector<GridOrder>{GridOrder::ColumnMajor}
+                      : std::vector<GridOrder>{GridOrder::ColumnMajor, GridOrder::RowMajor};
+        const std::vector<Index> sizes =
+            onlyN > 0 ? std::vector<Index>{onlyN} : std::vector<Index>{1, 2, 3, 7, 63, 64, 65, 130, 200};
+
+        // The half-bandwidths: 2, "--h H" that one, "--wide" every supported h > 2.
+        std::vector<Index> heights;
+        if (wide)
+        {
+            []<int... Hs>(std::vector<Index> &list, std::integer_sequence<int, Hs...>) {
+                (list.push_back(Hs), ...);
+            }(heights, SupportedHalfBandwidths{});
+            std::erase(heights, Index{2});
+        }
+        else
+        {
+            heights.push_back(onlyH > 0 ? onlyH : 2);
+        }
+        for (const Index h : heights)
+        {
+            m_h = h;
+            const auto start = std::chrono::steady_clock::now();
+            runHalfBandwidth(onlyN, orders, sizes);
+            if (wide && m_rank == 0)
+            {
+                const std::chrono::duration<double> seconds = std::chrono::steady_clock::now() - start;
+                std::printf("h = %lld: %.1f s\n", static_cast<long long>(h), seconds.count());
+                std::fflush(stdout);
             }
         }
 

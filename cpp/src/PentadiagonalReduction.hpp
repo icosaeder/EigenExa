@@ -1,20 +1,23 @@
 /**
  * @file PentadiagonalReduction.hpp
- * @brief Reduction of the symmetric A to pentadiagonal form, A = Q T Q^T
- *        (library-internal; roadmap phase 4).
+ * @brief Reduction of the symmetric A to band form of half-bandwidth h,
+ *        A = Q T Q^T (library-internal; roadmap phase 4; h at run time
+ *        since N6b3b, pentadiagonal for h = 2).
  *
  * Replaces eigen_prd (src/eigen_prd.F and the files eigen_prd_t*.F,
- * eigen_t1.F it calls). The columns are reduced from the right, two at a
- * time, in panels of blockSize columns; doc/C++PORT.md, phase 4, describes
- * the algorithm. On exit, A holds the Householder reflectors of Q (read by
- * BackTransformation), d the diagonal of T and e its two subdiagonals.
+ * eigen_t1.F it calls), which has h = 2 (MBAND). The columns are reduced
+ * from the right, h at a time (a tuple), in panels of blockSize columns;
+ * doc/C++PORT.md, phase 4, describes the algorithm for h = 2. On exit, A
+ * holds the Householder reflectors of Q (read by BackTransformation), d the
+ * diagonal of T and e its h superdiagonals.
  *
  * reduce() runs the whole stage. Its parts: the data movement around the
- * panels (initialise, loadPanel, storePanel, finalise; step 4.2), the pairs
- * of reflectors (computeReflectors, 4.3), v := A u (multiplyMatrix, 4.4),
- * its corrections and the update of the panel (computeUpdateVectors,
+ * panels (initialise, loadPanel, storePanel, finalise; step 4.2), the
+ * tuple's reflectors (computeReflectors, 4.3), v := A u (multiplyMatrix,
+ * 4.4), its corrections and the update of the panel (computeUpdateVectors,
  * updatePanel, 4.5), and the update of the matrix left of the panel
- * (updateTrailingMatrix, 4.6).
+ * (updateTrailingMatrix, 4.6). At h = 2 the results are bit for bit those
+ * of the pentadiagonal reduction before N6b3b (N6b3a's).
  *
  * OpenMP: every member is called from one thread, outside parallel regions;
  * the members that compute in parallel open their own regions, and all
@@ -27,10 +30,10 @@
  * first column here ("base").
  *
  * Fortran / reference names: m_orig = blockSize, m = min(blockSize, n),
- * MBAND = kHalfBandwidth, w = m_panel, u_x, u_y, v_x, v_y = m_ux, m_uy,
+ * MBAND = m_h, w = m_panel, u_x, u_y, v_x, v_y = m_ux, m_uy,
  * m_vx, m_vy (leading dimension nv = m_ldv), d_t = m_diagonal, c = m_c,
- * i_base = base, m0 = width, i - 1 = column (the second column of a pair),
- * L = column - 1, TRD_COMM_WORLD = comm, x_COMM_WORLD = colComm,
+ * i_base = base, m0 = width, i - 1 = column (the last column of a tuple),
+ * L = column - h + 1 (its first), TRD_COMM_WORLD = comm, x_COMM_WORLD = colComm,
  * y_COMM_WORLD = rowComm; in eigen_prd_au: x_pos = rowLength, y_pos =
  * columnLength, n2 (iloop_end) = columnCount (the kernel itself is not the
  * reference's since optimisation.md C2).
@@ -39,6 +42,7 @@
 
 #include "EigenExa/PentaSolver.hpp"
 #include "EigenExa/Types.hpp"
+#include "Math.hpp"
 #include "SolverLayout.hpp"
 #include "Timer.hpp"
 #include "VectorRedistribution.hpp"
@@ -57,15 +61,18 @@ struct GridPlace;
 class PentadiagonalReduction
 {
 private:
-    /// Half-bandwidth of T: the reflectors come in pairs (the reference's MBAND).
-    static constexpr Index kHalfBandwidth = 2;
-
     const ProcessGrid &m_grid;
     SolverLayout m_layout;
     Index m_n = 0;
 
-    /// Columns per panel: min(blockSize, n) (the reference's m).
+    /// Half-bandwidth h of T: the reflectors come in tuples of h (the reference's MBAND, 2).
+    Index m_h = 2;
+
+    /// Columns per panel: min(blockSize rounded up to a multiple of h, n) (the reference's m).
     Index m_blockSize = 1;
+
+    /// Rows per chunk of the multiply's kernel for this h (kMultiplyChunk, fewer for h > 12; multiplyPanel).
+    Index m_chunkRows = 1;
 
     /// Leading dimension of the panel buffer m_panel: m_layout.ld().
     Index m_ldPanel = 1;
@@ -88,11 +95,11 @@ private:
     std::vector<double> m_diagonal;
 
     /**
-     * The scalars of the current pair of reflectors, as a 2 x 2 matrix
-     * (column-major; the reference's c): diag(1 / beta_0, 1 / beta_1), so
-     * that H_k = I - u_k u_k^T / beta_k.
+     * The scalars of the current tuple's reflectors (the reference's c,
+     * diag(1 / beta_0, 1 / beta_1) at h = 2): c_k = 1 / beta_k, so that
+     * H_k = I - c_k u_k u_k^T; h.
      */
-    double m_c[4] = {0.0, 0.0, 0.0, 0.0};
+    std::vector<double> m_c;
     /**
      * C12: a column's part to eliminate of squared norm at most this is
      * rounding residue (no reflector): (eps max |a_ij|)^2, set by reduce().
@@ -115,15 +122,21 @@ private:
     /**
      * Global column of the first column of panel @p panel (0 = the leftmost;
      * they are processed from the last to the first): the columns left of
-     * the first panel, 2 + n mod 2, are already pentadiagonal.
+     * the first panel are already in the band.
      */
     Index panelBase(Index panel) const { return firstBase() + panel * m_blockSize; }
 
-    /// Number of columns of panel @p panel: min(blockSize, n - base); even if blockSize is.
+    /// Number of columns of panel @p panel: min(blockSize, n - base); a multiple of h.
     Index panelWidth(Index panel) const { return std::min(m_blockSize, m_n - panelBase(panel)); }
 
-    /// Columns before the first panel: 2 + n mod 2.
-    Index firstBase() const { return kHalfBandwidth + m_n % kHalfBandwidth; }
+    /**
+     * Columns before the first panel: 2 + (n - 2) mod h for n >= 2 (2 + n
+     * mod 2 at h = 2, the reference's), n for n < 2. So the panels' columns
+     * are whole tuples; the first tuple's leftmost columns may be in the band
+     * already (column c <= h; computeReflectors), and the columns before it
+     * are (firstBase() - 1 <= h).
+     */
+    Index firstBase() const { return m_n >= 2 ? 2 + (m_n - 2) % m_h : m_n; }
 
     /**
      * @brief Before the panels (the reference's eigen_prd_init): d := the
@@ -133,7 +146,7 @@ private:
      *        reads; the port leaves them alone (D31), so that a large lda
      *        costs no memory.
      * @param d   n elements.
-     * @param e   Two parts of n elements, the second at e + lde.
+     * @param e   h parts of n elements, part k at e + k lde.
      */
     void initialise(double *a, Index lda, double *d, double *e, Index lde) const;
 
@@ -160,19 +173,21 @@ private:
     /**
      * @brief After the panels (the reference's eigen_prd_final). Collective
      *        over the grid.
-     *  - e(c) := A(c - 1, c) and e(lde + c) := A(c - 2, c) for the columns
-     *    c = 1 .. 1 + n mod 2 left of the first panel, on the owner of the
-     *    element (0 elsewhere), and the element := 0 in A;
+     *  - e(k lde + c) := A(c - k - 1, c) for the columns c = 1 ..
+     *    firstBase() - 1 left of the first panel and k = 0 .. c - 1 (their
+     *    whole upper parts, in the band), on the owner of the element (0
+     *    elsewhere), and the element := 0 in A;
      *  - on the owners of diagonal elements: d(g) and A(g, g) swapped (A
      *    gets back the original diagonal, d the diagonal of T);
      *  - d summed over all processes (each element has one owner, the
      *    others contribute 0);
-     *  - the entries of e from the first step made known everywhere: for odd
-     *    n, e(1), e(2), e(lde + 2) summed over all processes; for even n,
-     *    e(1) broadcast from its owner along its grid column, then along the
-     *    grid rows (as the reference: the same values, and signed zeros
-     *    kept);
-     *  - e(0), e(lde), e(lde + 1) := 0.
+     *  - the entries of e from the first step made known everywhere: if
+     *    there is one (firstBase() = 2), e(1) broadcast from its owner along
+     *    its grid column, then along the grid rows (as the reference for
+     *    even n: the same value, and its signed zero kept); else all summed
+     *    over all processes, ordered by part, then column (the reference's
+     *    e(1), e(2), e(lde + 2) for odd n);
+     *  - e(k lde + c) := 0 for c <= k (no element T(c - k - 1, c)).
      * Only entries 0 .. n - 1 of each part of e are written. (For n = 1
      * the reference also sums e(1), e(2), e(lde + 2), which lie beyond n,
      * and so multiplies whatever they hold by the number of processes.)
@@ -180,138 +195,150 @@ private:
     void finalise(double *a, Index lda, double *d, double *e, Index lde);
 
     /**
-     * @brief The pair of Householder reflectors for the global columns
-     *        column - 1 and column of the panel that starts at @p base, by
-     *        Householder column by column (N6b3a; until then the
-     *        reference's eigen_prd_compute_u, src/eigen_prd_t4x.F: the
-     *        pair's Gram matrix twice, with C12's rules for dependent
-     *        pairs). Collective over the grid; call from one thread.
+     * @brief The tuple's Householder reflectors for the global columns
+     *        L .. column, L = column - h + 1, of the panel that starts at
+     *        @p base, by Householder column by column (N6b3a for h = 2;
+     *        until then the reference's eigen_prd_compute_u,
+     *        src/eigen_prd_t4x.F: the pair's Gram matrix twice, with C12's
+     *        rules for dependent pairs). Collective over the grid; call from
+     *        one thread.
      *
-     * With L = column - 1, the pair's rows 0 .. L - 1 (the part above the
-     * band) are reduced to the band, the second column first:
-     *  1. the pair's panel columns (local rows up to ceil((L + 1) / rows))
+     * The tuple's rows 0 .. L - 1 (the part above the band) are reduced to
+     * the band, the last column first (a QL factorisation of that block):
+     *  1. the tuple's panel columns (local rows up to ceil(column / rows))
      *     are broadcast along the grid row from their owners, so that every
-     *     process of a grid row holds both;
-     *  2. the second column's reflector: x = its rows 0 .. L - 1, pivot row
-     *     L - 1; the squared norm of the rows 0 .. L - 2 (each process
-     *     scales by its local maximum), x(L - 1) and A(L, column) (the
-     *     element just below the band) summed over the grid column by grid
-     *     column 0 and broadcast along the grid row (so every process has the
-     *     same bits; so are all sums here); sigma_1 = -sign(||x||, x(L - 1)),
-     *     u_1 = x with u_1(L - 1) = x(L - 1) - sigma_1, beta_1 = -u_1(L - 1)
-     *     sigma_1, H_1 = I - u_1 u_1^T / beta_1;
-     *  3. the first column reflected by it: w_0 := w_0 - u_1 (u_1^T w_0) /
-     *     beta_1 on the rows 0 .. L - 1 (u_1^T w_0 summed as above);
-     *  4. its reflector the same way from its rows 0 .. L - 2 (pivot row
-     *     L - 2); its row L - 1 is T's entry (L - 1, column - 1);
-     *  C12's rule, the one left of it: a part to eliminate (the rows above
-     *  the pivot row) of squared norm at most m_negligible = (eps max
-     *  |a_ij|)^2 is rounding residue: no reflector (u = 0, beta = 1), the
-     *  pivot entry is T's entry as it is (counted in m_dependentColumns if
-     *  the part was not zero);
-     *  then u_0(L - 1) := 0 and u_1(L) := 0 (the reflectors keep to the
-     *  rows 0 .. column - 3 and 0 .. column - 2 that the back-transformation
-     *  reads);
-     *  5. e(column - 1) = w_0(L - 1), e(column) = A(L, column),
-     *     e(lde + column - 1) = sigma_0, e(lde + column) = sigma_1 (the
-     *     pivot entries where there is no reflector); m_c = diag(1 / beta_0,
-     *     1 / beta_1);
-     *  6. u back into the panel columns, and to the column distribution
-     *     (m_uy, length L + 1; VectorRedistribution), with zero padding.
-     * The reflectors are kept in m_ux, m_uy at the panel slots of the two
-     * columns. Three sums over the grid column per pair (two without a
-     * second reflector), where the Gram matrix took two. The results equal
-     * the reference's within rounding, not bit for bit.
+     *     process of a grid row holds all of them; x_k := their rows
+     *     0 .. L - 1, k = 0 .. h - 1 (column L + k);
+     *  2. for k = h - 1 down to 0, with p = L + k - h the pivot row of
+     *     column L + k:
+     *     - the squared norm of x_k's rows 0 .. p - 1 (each process scales
+     *       by its local maximum), x_k(p), and the column's entries in the
+     *       band below the pivot, rows p + 1 .. L + k - 1 (from x_k below L,
+     *       from the panel column from L on), summed over the grid column
+     *       by grid column 0 and broadcast along the grid row (so every
+     *       process has the same bits; so are all sums here);
+     *     - if p > 0 and the squared norm exceeds m_negligible: sigma_k =
+     *       -sign(||x_k(0 .. p)||, x_k(p)), u_k = x_k with u_k(p) = x_k(p) -
+     *       sigma_k, beta_k = -u_k(p) sigma_k, H_k = I - u_k u_k^T / beta_k;
+     *       else (C12: a part to eliminate of squared norm at most
+     *       m_negligible = (eps max |a_ij|)^2 is rounding residue, or there
+     *       is none) no reflector: u_k = 0, beta_k = 1, sigma_k = x_k(p)
+     *       (counted in m_dependentColumns if the part was not zero);
+     *       u_k's rows p + 1 .. L - 1 := 0 (they are T's now);
+     *     - the earlier columns reflected by it: x_j := x_j - u_k (u_k^T
+     *       x_j) / beta_k, j < k, on the rows 0 .. L - 1 (the k products in
+     *       one sum);
+     *     - e((h - 1) lde + L + k) = sigma_k (if p >= 0), and the entries
+     *       below the pivot into their parts, e((L + k - r - 1) lde + L + k)
+     *       for row r; m_c[k] = 1 / beta_k;
+     *  3. the panel columns' rows L .. L + k - 1 (T's now) and u's := 0;
+     *     u back into the panel columns, and to the column distribution
+     *     (m_uy, length L + 1, all h in one message; VectorRedistribution),
+     *     with zero padding.
+     * The reflector of column L + k keeps to the rows 0 .. L + k - h that
+     * the back-transformation reads. In the first panel's first tuple the
+     * columns L + k <= h have nothing to eliminate (p <= 0) and keep all
+     * their entries in the band. 2 h - 1 sums over the grid column per tuple
+     * (fewer without reflectors). The reflectors are kept in m_ux, m_uy at
+     * the panel slots of the columns. The results equal the reference's
+     * within rounding, not bit for bit.
      */
     void computeReflectors(Index base, Index column, double *e, Index lde);
 
     /**
-     * @brief v := A_L u for the pair of reflectors of the global columns
-     *        column - 1 and column of the panel that starts at @p base (the
-     *        reference's eigen_prd_au, src/eigen_prd_t2.F, with a kernel of
-     *        its own since C2). Collective over
-     *        the grid; call from one thread (it opens its own parallel region).
+     * @brief v := A_L u for the tuple's reflectors of the global columns
+     *        L .. column, L = column - h + 1, of the panel that starts at
+     *        @p base (the reference's eigen_prd_au, src/eigen_prd_t2.F, with
+     *        a kernel of its own since C2). Collective over the grid; call
+     *        from one thread (it opens its own parallel region).
      *
-     * With L = column - 1, A_L = A(0 .. L - 1, 0 .. L - 1) is the part of A
-     * still to be reduced, and u_0, u_1 are the pair's reflectors (rows
-     * 0 .. L - 1; in m_ux, m_uy at the panel slot of column - 1, from
-     * computeReflectors). A is read from its strictly upper triangle (its
-     * diagonal is in m_diagonal while a panel is worked on; the lower
-     * triangle is not read as data):
+     * A_L = A(0 .. L - 1, 0 .. L - 1) is the part of A still to be reduced,
+     * and u_0 .. u_{h-1} are the tuple's reflectors (rows 0 .. L - 1; in
+     * m_ux, m_uy at the panel slot of column L on, from computeReflectors).
+     * A is read from its strictly upper triangle (its diagonal is in
+     * m_diagonal while a panel is worked on; the lower triangle is not read
+     * as data):
      * @f[
-     *   v_k = U u_k + U^T u_k + D u_k, \qquad k = 0, 1,
+     *   v_k = U u_k + U^T u_k + D u_k, \qquad k = 0 .. h - 1,
      * @f]
      * with U the strictly upper triangle of A_L and D its diagonal.
      *  1. The kernel (C2), by panels of kMultiplyPanel local columns dealt
      *     to the threads (multiplyPanel): each panel computes U^T u_k at
      *     its columns completely, and its part of U u_k by local row (into
-     *     its own vectors of m_panelRows).
+     *     its own vectors of m_panelRows), the vectors in pairs (passes)
+     *     over each chunk of A while it is in the cache, so that A is read
+     *     from memory once per tuple.
      *  2. U u_k: the panels' parts summed in panel order. The panels do
      *     not depend on the number of threads, and neither does the
      *     result; the dot products are summed in vector lanes
      *     (`omp simd reduction`), so it depends on the target's vector
      *     width (EIGENEXA_ARCH) and on contraction (D18).
-     *  3. U^T u_k summed over the grid column (colComm), then added, with
-     *     D u_k, at this process's diagonal elements g < L (where the
-     *     column and the row distribution meet).
-     *  4. v_k summed over the grid row (rowComm).
-     * The result is in m_vx at the panel slots of the two columns: local
+     *  3. U^T u_k summed over the grid column (colComm; local columns up
+     *     to ceil((L + 2) / cols), the reference's y_pos at h = 2), then
+     *     added, with D u_k, at this process's diagonal elements g < L
+     *     (where the column and the row distribution meet).
+     *  4. v_k summed over the grid row (rowComm), all h in one message.
+     * The result is in m_vx at the panel slots of the tuple's columns: local
      * rows of the global rows < L, and zeros up to ceil(L / rows). Nothing
      * else of m_vx is written. A is only read (strictly upper triangle).
      */
     void multiplyMatrix(const double *a, Index lda, Index base, Index column);
 
     /**
-     * @brief The vectors of the rank-2 update for the pair of reflectors of
-     *        the global columns column - 1 and column (the reference's
-     *        eigen_prd_compute_v, src/eigen_prd_t6_3.F). Collective over the
-     *        grid column; call from one thread (it opens its own parallel
-     *        regions).
+     * @brief The vectors of the rank-2h update for the tuple's reflectors of
+     *        the global columns L .. column, L = column - h + 1 (the
+     *        reference's eigen_prd_compute_v, src/eigen_prd_t6_3.F, for
+     *        h = 2). Collective over the grid column; call from one thread (it
+     *        opens its own parallel regions).
      *
-     * The panel's pairs are applied to the trailing matrix only after the
+     * The panel's tuples are applied to the trailing matrix only after the
      * panel (A := A - U V^T - V U^T, step 4.6), so v = A_L u from
-     * multiplyMatrix still lacks the updates of the panel's previous pairs
-     * (the columns right of this pair, panel slots slot + 2 .. width - 1,
-     * slot = column - 1 - base). With L = column - 1, u = [u_F u_S] the
-     * pair's reflectors (first and second column) and v = [v_F v_S] in m_ux,
-     * m_vx at the pair's slots, all rows < L:
+     * multiplyMatrix still lacks the updates of the panel's previous tuples
+     * (the columns right of this tuple, panel slots slot + h .. width - 1,
+     * slot = L - base). With u = [u_0 .. u_{h-1}] the tuple's reflectors and
+     * v = [v_0 .. v_{h-1}] in m_ux, m_vx at the tuple's slots, all rows < L:
      *  1. v's padding := 0 (VectorRedistribution::padRows, length L);
-     *  2. G := the 2 x 2 matrix with g_FF = u_F^T v_F, g_SS = u_S^T v_S,
-     *     g_FS = (u_F^T v_S + u_S^T v_F) / 2, and u_S^T u_F; for each previous
-     *     column l the products v_l^T u_S, u_l^T u_S, v_l^T u_F, u_l^T u_F;
-     *     summed over the rows in blocks of kProductBlock (each block's sum
-     *     added to the total in order), then over the grid column
-     *     (MPI_Allreduce in place: 5 values for the panel's first pair, else
-     *     4 (previous + 2), as the reference's message);
-     *  3. v := v - (U V^T + V U^T) u over the previous pairs, and G
-     *     corrected accordingly (G := G - the previous pairs' terms; G is
+     *  2. the products u_i^T v_j (all i, j), u_i^T u_j (i < j), and for each
+     *     previous column l the products v_l^T u_k, u_l^T u_k (k from h - 1
+     *     down to 0); each summed over the rows in blocks of kProductBlock
+     *     (each block's sum added to the total in order), then over the grid
+     *     column (MPI_Allreduce in place: the tuple's products alone for the
+     *     panel's first tuple, else padded to a multiple of 2 h and followed
+     *     by the previous columns', as the reference's message at h = 2);
+     *  3. G_ij := (u_i^T v_j + u_j^T v_i) / 2; v := v - (U V^T + V U^T) u
+     *     over the previous columns (two at a time, then one), and G
+     *     corrected accordingly (G := G - the previous columns' terms; G is
      *     then u^T A' u for the updated matrix A');
-     *  4. with C = [c_F, -c_S c_F u_S^T u_F; 0, c_S] (c = 1 / beta of the
-     *     pair, m_c, from computeReflectors): S := C G C^T, halved on the
-     *     diagonal and folded into its upper triangle; v := v C^T - U S
-     *     (generalising v - (u^T v / 2 u^T u) u of a single reflector);
+     *  4. the tuple's transformation H_0 .. H_{h-1} = I - u C u^T, with C
+     *     upper triangular: C_kk = c_k (m_c), C(0 .. j - 1, j) = -c_j C u^T
+     *     u_j (h = 2: [c_0, -c_1 c_0 u_0^T u_1; 0, c_1]); S := C G C^T, M :=
+     *     its symmetric part's lower triangle with the diagonal halved; v :=
+     *     v C^T - u M (generalising v - (u^T v / 2 u^T u) u of a single
+     *     reflector);
      *  5. v to the column distribution (m_vy; VectorRedistribution, length
-     *     L), and v's padding := 0 again.
-     * The arithmetic is the reference's, operation by operation; it does not
-     * depend on the number of threads.
+     *     L, all h in one message), and v's padding := 0 again.
+     * Every sum is in ascending order of its index, starting with its first
+     * term, so that h = 2 is the reference's arithmetic, operation by
+     * operation; it does not depend on the number of threads.
      */
     void computeUpdateVectors(Index base, Index width, Index column);
 
     /**
-     * @brief The rank-2 update of the panel's columns left of the pair:
-     *        W := W - u_S v_S^T - v_S u_S^T - u_F v_F^T - v_F u_F^T, on the
-     *        panel buffer's local columns of the global columns
-     *        base .. column - 2 and the local rows of the global rows < L =
-     *        column - 1 (the reference's eigen_prd_local_2update,
-     *        src/eigen_prd_t5.F). Local; call from one thread (it opens its
-     *        own parallel region).
+     * @brief The rank-2h update of the panel's columns left of the tuple:
+     *        W := W - sum_k (u_k v_k^T + v_k u_k^T), k from h - 1 down to 0,
+     *        on the panel buffer's local columns of the global columns
+     *        base .. L - 1 and the local rows of the global rows < L =
+     *        column - h + 1 (the reference's eigen_prd_local_2update,
+     *        src/eigen_prd_t5.F, for h = 2). Local; call from one thread (it
+     *        opens its own parallel region).
      *
-     * Each element: w := (((w - u_S(r) v_S(c)) - v_S(r) u_S(c)) - u_F(r)
-     * v_F(c)) - v_F(r) u_F(c), with u, v in the row distribution at row r and
-     * in the column distribution at column c, as the reference; its unrolling
-     * by 6 columns and blocks of 64 rows do not change the arithmetic, and
-     * neither does the split over the threads here (the reference runs it on
-     * one thread).
+     * Each element: w := ((w - u_k(r) v_k(c)) - v_k(r) u_k(c)) - ... for
+     * k = h - 1 down to 0, with u, v in the row distribution at row r and in
+     * the column distribution at column c, as the reference (h = 2: u_S
+     * first, then u_F); two k per pass over a column, then one. The
+     * reference's unrolling by 6 columns and blocks of 64 rows do not change
+     * the arithmetic, and neither does the split over the threads here (the
+     * reference runs it on one thread).
      */
     void updatePanel(Index base, Index column);
 
@@ -342,14 +369,17 @@ private:
     /// Leading dimension of the vectors u and v (the reference's CSTAB_get_optdim(n / rows + 2, 6, 64, 96)).
     static Index vectorLeadingDimension(Index n, int gridRows);
 
+    /// The largest half-bandwidth the reduction takes (the kernel's dot products of a share are on the stack).
+    static constexpr Index kMaxHalfBandwidth = 64;
+
     /**
      * Local columns per panel of the matrix-vector kernel (C2): the unit of
      * work dealt to the threads and of the partial sums of U u, so that the
      * result does not depend on the number of threads. Each panel has its
-     * own U u vectors (2 m_ldv), about 2 / kMultiplyPanel of the local
-     * matrix's memory and of its bytes per multiply. A multiple of
-     * kMultiplyShare; 256 was the fastest of 128, 256 and 512 on Varuna
-     * (optimisation.md, C2).
+     * own U u vectors (h m_ldv), about h / kMultiplyPanel of the local
+     * matrix's memory and of its bytes per multiply (accepted for now,
+     * N6b3). A multiple of kMultiplyShare; 256 was the fastest of 128, 256
+     * and 512 on Varuna at h = 2 (optimisation.md, C2).
      */
     static constexpr Index kMultiplyPanel = 256;
 
@@ -361,8 +391,16 @@ private:
      */
     static constexpr Index kMultiplyShare = 16;
 
-    /// Rows per chunk of a share: its rows of u and U u (5 KiB) stay in the L1 cache while the share's columns pass.
+    /// Rows per chunk of a share: its rows of u and U u (5 KiB at h = 2) stay in the L1 cache while the share's
+    /// columns pass.
     static constexpr Index kMultiplyChunk = 160;
+
+    /**
+     * The bytes of a chunk's rows of u and U u (2 h vectors) at most: for
+     * h > 12 the chunks have fewer rows than kMultiplyChunk, a multiple of 8
+     * (N6b3b; to be timed in N6b3c).
+     */
+    static constexpr Index kMultiplyChunkBytes = 30720;
 
     /// Columns per group of the kernel: an unroll-and-jam that reads and writes the rows' vectors once per group.
     static constexpr Index kMultiplyGroup = 4;
@@ -371,15 +409,15 @@ private:
                   "a panel is made of whole shares, a share of whole groups");
 
     /**
-     * Per panel of the kernel: its parts of U u_0 and U u_1 by local row,
-     * m_ldv each (2 m_ldv per panel, resized as needed).
+     * Per panel of the kernel: its parts of U u_k by local row, m_ldv each
+     * (h m_ldv per panel, resized as needed).
      */
     std::vector<double> m_panelRows;
 
     /// Per panel of the kernel: the local rows its last column has above the diagonal (those its parts cover).
     std::vector<Index> m_panelRowCounts;
 
-    /// Two vectors packed for one reduction (the reference's u_t, v_t in eigen_prd_au); 2 m_ldv.
+    /// The tuple's h vectors packed for one reduction (the reference's u_t, v_t in eigen_prd_au); h m_ldv.
     std::vector<double> m_packed;
 
     /// Local rows per block of updateTrailingMatrix (the reference's BLAS_CHUNK_M; Fujitsu's not ported, D17).
@@ -392,12 +430,32 @@ private:
     static constexpr Index kProductBlock = 1024;
 
     /**
-     * The products of computeUpdateVectors, 4 per column of the panel, as the
-     * reference's u_t(1:4, *): column 0 the Gram terms u_F^T v_F, u_F^T v_S,
-     * u_S^T v_F, u_S^T v_S, column 1 u_S^T u_F (and 3 zeros), column 2 + p
-     * those of the p-th previous column; 4 (blockSize + 2).
+     * The products of computeUpdateVectors (at h = 2 the reference's
+     * u_t(1:4, *)): the tuple's, u_i^T v_j at i h + j, then u_i^T u_j (i < j)
+     * at h^2 + j (j - 1) / 2 + i, padded to productHead() (at h = 2: u_F^T
+     * v_F, u_F^T v_S, u_S^T v_F, u_S^T v_S, u_S^T u_F, 3 zeros); then 2 h
+     * per previous column l, v_l^T u_k and u_l^T u_k for k from h - 1 down
+     * to 0; productHead() + 2 h blockSize.
      */
     std::vector<double> m_updateProducts;
+
+    /// The tuple's products in m_updateProducts: h^2 + h (h - 1) / 2.
+    Index tupleProducts() const { return m_h * m_h + m_h * (m_h - 1) / 2; }
+
+    /// Where the previous columns' products start: tupleProducts() rounded up to a multiple of 2 h.
+    Index productHead() const { return Math::roundUp(tupleProducts(), 2 * m_h); }
+
+    /// The operands of each product of computeUpdateVectors (x, y, place in m_updateProducts).
+    struct Product
+    {
+        const double *x;
+        const double *y;
+        Index place;
+    };
+    std::vector<Product> m_products;
+
+    /// The tuple's small matrices of computeUpdateVectors, h x h each, column-major: G, C, G C^T, M.
+    std::vector<double> m_tupleMatrices;
 
     /// Whether reduce() measures the times of its parts (Options::logTimings; Q34).
     bool m_timed = false;
@@ -427,7 +485,12 @@ private:
      * alone (multiplyColumn); no zeros below the diagonal are read. At the
      * panel's end, shares of fewer groups, then single columns.
      *
-     * @param slot  Panel slot of the pair's first column (u in m_ux, m_uy).
+     * The h vectors in passes of two (multiplyGroup, multiplyColumn), then
+     * one for odd h (multiplyGroupSingle, multiplyColumnSingle), each chunk
+     * of a share passed h / 2 times while it is in the cache; the chunks
+     * have m_chunkRows rows. At h = 2 one pass, the kernel of C2.
+     *
+     * @param slot  Panel slot of the tuple's first column (u in m_ux, m_uy).
      */
     void multiplyPanel(const double *a, Index lda, Index slot, Index columnCount, Index panel, double *packed,
                        Index columnLength);
@@ -455,24 +518,37 @@ private:
                                double y0, double y1, Index count, double *__restrict rows0, double *__restrict rows1,
                                double &w0, double &w1);
 
+    /// multiplyGroup for one vector (the last of odd h).
+    static void multiplyGroupSingle(const double *__restrict a, Index lda, const double *__restrict u,
+                                    const double *y, Index count, double *__restrict rows, double *w);
+
+    /// multiplyColumn for one vector.
+    static void multiplyColumnSingle(const double *__restrict a, const double *__restrict u, double y, Index count,
+                                     double *__restrict rows, double &w);
+
 public:
     /**
-     * @brief Prepares the reduction of n x n matrices on @p grid.
-     * @param grid       Process grid; must outlive this object.
-     * @param n          Matrix size, n >= 1.
-     * @param blockSize  Columns per panel (the reduction block size, m_forward;
-     *                   even, D22); capped at n.
-     * @param timed      Whether reduce() measures the times of its parts
-     *                   (timings(); Options::logTimings).
+     * @brief Prepares the reduction of n x n matrices on @p grid to band
+     *        form of half-bandwidth @p halfBandwidth.
+     * @param grid           Process grid; must outlive this object.
+     * @param n              Matrix size, n >= 1.
+     * @param blockSize      Columns per panel (the reduction block size,
+     *                       m_forward; even, D22, at h = 2); rounded up to a
+     *                       multiple of h (N6b3), then capped at n.
+     * @param halfBandwidth  h, 1 .. kMaxHalfBandwidth (2: pentadiagonal, the
+     *                       reference's).
+     * @param timed          Whether reduce() measures the times of its parts
+     *                       (timings(); Options::logTimings).
      */
-    PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize, bool timed);
+    PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth, bool timed);
 
     /**
      * @brief The bytes this process's reduction of n x n matrices on @p grid
      *        allocates (its buffers and the largest of reduce()'s), without
-     *        A (PentaSolver::memoryEstimate, S13a2). A bound where a size
-     *        depends on the progress (the panels' U u vectors: those of the
-     *        first multiply); not the MPI's and the BLAS's own memory.
+     *        A (PentaSolver::memoryEstimate, S13a2), at h = 2 (for any h:
+     *        N6b3c). A bound where a size depends on the progress (the
+     *        panels' U u vectors: those of the first multiply); not the MPI's
+     *        and the BLAS's own memory.
      */
     static std::size_t workspaceBytes(const GridPlace &grid, Index n, Index blockSize);
 
@@ -480,24 +556,26 @@ public:
     PentadiagonalReduction &operator=(const PentadiagonalReduction &) = delete;
 
     /**
-     * @brief Reduces A to pentadiagonal form (the reference's eigen_prd).
-     *        Collective over the grid; call from one thread, outside
-     *        parallel regions.
+     * @brief Reduces A to band form of half-bandwidth h (the reference's
+     *        eigen_prd for h = 2). Collective over the grid; call from one
+     *        thread, outside parallel regions.
      *
      * initialise(); for each panel, from the last to the first: loadPanel(),
-     * for each pair of its columns from the right computeReflectors(),
+     * for each tuple of its columns from the right computeReflectors(),
      * multiplyMatrix(), computeUpdateVectors() and updatePanel(), then
      * storePanel() and updateTrailingMatrix(); finally finalise().
      *
      * @param a    The local array of the symmetric A (its upper triangle
      *             and diagonal are read; distributed as m_layout, leading
      *             dimension @p lda). On exit: the Householder reflectors of
-     *             Q (read by BackTransformation) and the original diagonal.
+     *             Q (read by BackTransformation, with this h) and the
+     *             original diagonal.
      * @param d    n elements: the diagonal of T, on every process.
-     * @param e    The two subdiagonals of T, on every process: e(c) =
-     *             T(c - 1, c) for c = 1 .. n - 1 and e(lde + c) = T(c - 2, c)
-     *             for c = 2 .. n - 1; e(0), e(lde), e(lde + 1) = 0.
-     * @param lde  Offset of the second subdiagonal in @p e, >= n.
+     * @param e    The h superdiagonals of T, on every process, part k at
+     *             e + k lde (k = 0 .. h - 1): e(k lde + c) = T(c - k - 1, c)
+     *             for c = k + 1 .. n - 1, and 0 for c <= k. The last part
+     *             holds the scalars the back-transformation needs (its beta).
+     * @param lde  Offset between the parts of @p e, >= n.
      */
     void reduce(double *a, Index lda, double *d, double *e, Index lde);
 

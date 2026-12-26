@@ -2382,7 +2382,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         Committed.* On Kon's macOS (4 processes) min(i, j) + 1 now at most
         1.21e-15 (below 0.1 units of max(n, 32) eps; 4.4 before, the case
         that held the first tolerance at 10).
-      - **N6b3a2** *(done; for Kon's review)*: the tolerance of ||AQ - QT||
+      - **N6b3a2** *(done)*: the tolerance of ||AQ - QT||
         in `test_reduction_invariants` from 10 to 5 units of max(n, 32) eps
         (P5: 10 times the worst measured, 0.46, the all-ones matrix at
         n = 130 on two processes; every other matrix at most 0.14). Measured
@@ -2391,6 +2391,71 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         (all ones: ||Q^T Q - I|| 1.44, trace 0.56; norm 0.19, eigenvalues of
         T 0.53) leave their tolerances (12, 5, 2, 6) as they are. The file
         comment's table now has both measurements.
+        - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
+          Committed.*
+    - **N6b3b** *(done; for Kon's review)*: h at run time in the
+      reduction.
+      - `PentadiagonalReduction(grid, n, blockSize, halfBandwidth, timed)`,
+        h = 1 .. 64 (kMaxHalfBandwidth: the kernel's dot products of a
+        share on the stack); `PentaSolver` passes its kHalfBandwidth (2),
+        e with h parts, the back-transformation's betas from the last;
+        `TestBands::reduce` keeps 2. The block size rounded up to a
+        multiple of h, then capped at n; firstBase = 2 + (n - 2) mod h
+        (2 + n mod 2 at h = 2), so the panels hold whole tuples and the
+        first tuple's columns c <= h, with nothing to eliminate, keep their
+        entries (no reflector); `finalise` takes the upper parts of the
+        columns left of it (e(1) alone broadcast as before, more values
+        summed, ordered as the reference's three for odd n).
+      - `computeReflectors`: the tuple's columns L .. L + h - 1 from the
+        last, each its reflector from one sum of h + 1 values (squared
+        norm, pivot, the entries in the band below the pivot), then the
+        earlier columns reflected by it (one sum of its k products); 2 h - 1
+        sums per tuple (3 at h = 2, about 2 per column for large h). The
+        band output e(k lde + c) = T(c - k - 1, c), sigma in the last part.
+      - `multiplyMatrix`: the h vectors in passes of two through the pair
+        kernel of C2 (plus a one-vector kernel for odd h), each chunk of a
+        share passed h / 2 times while it is in the cache, so A is read
+        from memory once per tuple; chunk rows min(160, 30 KiB / (16 h))
+        rounded down to a multiple of 8 (160 up to h = 12, 120 at 16, 56 at
+        32; provisional, N6b3c times them); the messages carry all h
+        vectors.
+      - `computeUpdateVectors`: the products (u_i^T v_j, u_i^T u_j, and per
+        previous column v_l^T u_k, u_l^T u_k; the reference's layout and
+        message sizes at h = 2), G symmetrised and corrected by the previous
+        columns, v corrected by them two at a time (then one: with odd h the
+        count can be odd), the compact WY C (upper triangular, C(0 .. j-1,
+        j) = -c_j C u^T u_j), S = C G C^T, v := v C^T - u M.
+        `updatePanel`: two k per pass over a column, then one.
+      - `VectorRedistribution`: a group of up to maxVectors vectors at a
+        stride in one message (`rowsToColumns(length, count, x, ldx, y,
+        ldy)`; the pair's call unchanged, the same message for two);
+        `test_vector_redistribution` checks 1, 2, 3 and 5 vectors (2 bit for
+        bit the pair's).
+      - h = 2 bit for bit N6b3a: the digests unchanged (n = 1500 np 1
+        741e14d0ba17133b / 67c2026ac1574062, ... as N6b3a), also built
+        with FMA (EIGENEXA_ARCH=native) by clang, which contracts a * b + c
+        within an expression as Apple's clang does (n = 1500 np 1
+        c225a388aa8257c6 / 2c868c33b84626d9 for both), and by gcc. For
+        that each sum of products in `computeUpdateVectors` has its first
+        two terms in one expression, and an off-diagonal M whose lower part
+        is one product adds it to the upper part, as the reference's
+        expressions: so the same products are fused.
+      - Tests: `test_reduction_invariants --h H` one h, `--wide` every
+        supported h > 2 (3, 4, 6, 8, 12, 16, 24, 32) with the tolerances
+        of h = 2 (the same units); "pentadiagonal" is now "band" (A already
+        in the band of h). The back-transformation alone and the thread
+        independence for each h too. New CTests reduction_invariants.wide
+        .np1, .np4, .np6.threads2 (30, 47, 79 s in the sandbox). All pass
+        in the sandbox on 1, 2, 3, 4, 8 processes and 6 of 2 threads; the
+        worst values over all matrices for h = 3 .. 32 on 4 processes, as
+        h = 2's: ||AQ - QT|| at most 1.97e-15, ||Q^T Q - I|| 2.22e-14,
+        trace 3.5e-15, norm 1.0e-14, eigenvalues of T 1.4e-14. Also h = 1
+        and 5 (n = 65, by `--h`). The CTest subset (166 tests, all the
+        reduction's grid tests up to 20 processes and the wide ones among
+        them; without the BI2 wide and adversarial runs and the solvers'
+        runs on 12 to 20 processes) passes.
+      - Left for N6b3c: `workspaceBytes(h)` (still h = 2's), the chunk
+        rows and the reduction's time per h.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

@@ -1269,7 +1269,7 @@ created.
 | `m_forward` (48)           | block size of the reduction                       | `reductionBlockSize`      |
 | `m_backward` (128)         | block size of the back-transformation             | `backTransformBlockSize`  |
 | `eigen_NB` (64)            | ScaLAPACK block size inside D&C                   | `dcBlockSize`             |
-| `MBAND` (2)                | half-bandwidth of `T` (pentadiagonal)             | `kHalfBandwidth`          |
+| `MBAND` (2)                | half-bandwidth of `T` (pentadiagonal)             | `kHalfBandwidth`; the reduction's `m_h`, any h since N6b3b |
 | `SIGMA`                    | scaling factor                                    | 2^`scaleExponent` (`Scaling::scaleMatrix` returns the exponent) |
 | `RMIN`, `RMAX` (`eigen_scaling`) | bounds of max abs(a_ij) before scaling     | `Scaling::kLowerBound` (2^-200, D15), `upperBound` |
 | `eigen_loop_end(i, 'X')`, `(i, 'Y')` | number of local rows / columns with global index <= i (1-based) | `LocalLayout::localRowCount(i)`, `localColCount(i)` (0-based: global index < i); `Scaling::upperRows` for the upper triangle |
@@ -1291,9 +1291,9 @@ created.
 | `p0_`, `q0_`, `w_COMM_WORLD`, `z_COMM_WORLD` | tables and communicators of `datacast2` on non-square grids | not needed (D21) |
 | `eigen_prd_init`, `_panel_load`, `_panel_store`, `_final` | data movement before, around and after the panels of the reduction | `PentadiagonalReduction::initialise`, `loadPanel`, `storePanel`, `finalise` |
 | `eigen_prd_compute_u`      | the pair of Householder reflectors of two columns | `PentadiagonalReduction::computeReflectors` |
-| `i`, `L` (`compute_u`)     | 1-based second column of the pair; the reflectors' rows 1 .. L | `column` = i - 1 (0-based), `L` = column - 1 |
-| `u_t(1 .. 8)` (`compute_u`) | t11, t12, t22, u(L-1, 1), u(L, 1), u(L-1, 2), u(L, 2), A(L+1, i) | `values[0 .. 7]` (0-based rows L - 2, L - 1, L) |
-| `mask(1)`, `mask(2)`, `sgm`, `bet`, `rr`, `c` | second-pivot and first-pivot flags, sigma, beta, sqrt of the pivots, diag(1/beta) | `mask0`, `mask1`, `sigma0/1`, `beta0/1`, `r0/1`, `m_c` |
+| `i`, `L` (`compute_u`)     | 1-based second column of the pair; the reflectors' rows 1 .. L | `column` = i - 1 (0-based; the tuple's last column), `L` = column - h + 1 (column - 1 at h = 2) |
+| `u_t(1 .. 8)` (`compute_u`) | t11, t12, t22, u(L-1, 1), u(L, 1), u(L-1, 2), u(L, 2), A(L+1, i) | `values[0 .. 7]` until N6b3a (Householder column by column since) |
+| `mask(1)`, `mask(2)`, `sgm`, `bet`, `rr`, `c` | second-pivot and first-pivot flags, sigma, beta, sqrt of the pivots, diag(1/beta) | until N6b3a `mask0`, `mask1`, `sigma0/1`, `beta0/1`, `r0/1`; `m_c` (h entries 1 / beta since N6b3b) |
 | `i_base`, `m0` (`eigen_prd`) | columns left of a panel (= 0-based first column), its width | `base`, `width`; `panelBase`, `panelWidth` |
 | `mm`, `i_block` (`eigen_prd`) | panel count + 1, panel index + 2 | `panelCount()`, panel q |
 | `w`, `d_t`, `nv` (`eigen_prd`) | panel buffer, diagonal by local column, leading dimension of the vector buffers | `m_panel`, `m_diagonal`, `m_ldv` |
@@ -1304,8 +1304,8 @@ created.
 | `DO_UNROLL`, `LX`, `VLEN` (`au_body1`) | columns per group, rows per block, rows per chunk | `kUnroll` (4), `kRowBlock` (576), `kRowChunk` (96) |
 | `eigen_prd_compute_v`      | the vectors of the rank-2 update for a pair       | `PentadiagonalReduction::computeUpdateVectors` |
 | `eigen_prd_local_2update`  | rank-2 update of the panel's columns left of the pair | `PentadiagonalReduction::updatePanel` |
-| `u0`, `u1`, `v0`, `v1` (`compute_v`, `local_2update`) | the pair's *second* and *first* column (k_1, k_1 - 1), unlike in `compute_u` | `uS`, `uF`, `vS`, `vF` |
-| `u_t(1:4, *)`, `g_g`, `LX` (`compute_v`) | the products, the 2 x 2 matrix G, rows per block | `m_updateProducts`, `gFF`, `gFS`, `gSS`, `gUU`, `kProductBlock` (1024) |
+| `u0`, `u1`, `v0`, `v1` (`compute_v`, `local_2update`) | the pair's *second* and *first* column (k_1, k_1 - 1), unlike in `compute_u` | `uS`, `uF`, `vS`, `vF` (`updatePanel`); `u(1)`, `u(0)`, `v(1)`, `v(0)` in `computeUpdateVectors` since N6b3b |
+| `u_t(1:4, *)`, `g_g`, `LX` (`compute_v`) | the products, the 2 x 2 matrix G, rows per block | `m_updateProducts`, G in `m_tupleMatrices` (`gFF`, `gFS`, `gSS`, `gUU` until N6b3b), `kProductBlock` (1024) |
 | `eigen_common_2update` (`eigen_t1.F`) | the trailing update A := A - U V^T - V U^T after a panel | `PentadiagonalReduction::updateTrailingMatrix` |
 | `BLAS_CHUNK_M`, `BLAS_CHUNK_N`, `ii_step` (`common_2update`) | local rows and columns per block, the block counter | `kTrailingRowBlock` (96), `kTrailingColumnBlock` (32), the block's index |
 | `eigen_prd`, `eigen_prd_stub`, `eigen_prd_body` | the stage | `PentadiagonalReduction::reduce` |
@@ -1751,6 +1751,12 @@ D16) and the grid helpers of `eigen_libs0.F`.
 the right, two at a time (the reflectors come in pairs, a block Householder
 of width 2), in panels of m columns; A is stored in its upper triangle, its
 diagonal separately while a panel is worked on.
+
+(The port since: the pair's reflectors by Householder column by column
+(N6b3a, optimisation.md), and any half-bandwidth h at run time, the columns
+h at a time in tuples, m rounded up to a multiple of h (N6b3b); at h = 2
+bit for bit N6b3a. `PentadiagonalReduction.hpp` describes the general
+steps; the description below is the reference's.)
 
 1. `eigen_prd_init`: d, e := 0; the diagonal of A into d; the strictly
    lower triangle of A (and the columns beyond n) set to 0.
