@@ -24,16 +24,13 @@ namespace EigenExa
 {
 
 PentadiagonalReduction::PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize,
-                                               Index halfBandwidth, bool timed) :
+                                               Index halfBandwidth, bool timed, Index chunkRows) :
     m_grid(grid),
     m_layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), blockSize),
     m_n(n),
     m_h(halfBandwidth),
-    m_blockSize(std::min(Math::roundUp(blockSize, std::max<Index>(halfBandwidth, 1)), n)),
-    m_chunkRows(std::min(kMultiplyChunk,
-                         std::max<Index>(8, kMultiplyChunkBytes / (2 * std::max<Index>(halfBandwidth, 1) *
-                                                                   static_cast<Index>(sizeof(double))) /
-                                                8 * 8))),
+    m_blockSize(panelColumns(n, blockSize, std::max<Index>(halfBandwidth, 1))),
+    m_chunkRows(chunkRows > 0 ? chunkRows : PentadiagonalReduction::chunkRows(std::max<Index>(halfBandwidth, 1))),
     m_ldPanel(m_layout.ld()),
     m_ldv(vectorLeadingDimension(n, grid.rows())),
     m_panel(static_cast<std::size_t>(m_ldPanel * m_blockSize)),
@@ -47,13 +44,22 @@ PentadiagonalReduction::PentadiagonalReduction(const ProcessGrid &grid, Index n,
     m_packed(static_cast<std::size_t>(std::max<Index>(halfBandwidth, 1) * m_ldv)),
     m_timed(timed)
 {
+    if (m_chunkRows != kMultiplyChunk && m_chunkRows != kMultiplyChunk / 2 && m_chunkRows != kMultiplyChunk / 4 &&
+        m_chunkRows != kMultiplyChunkMin)
+    {
+        Log::fail("PentadiagonalReduction: " + std::to_string(m_chunkRows) + " rows per chunk, must be " +
+                      std::to_string(kMultiplyChunk) + " / 1, 2, 4 or 8",
+                  grid.comm(), 1);
+    }
     if (halfBandwidth < 1 || halfBandwidth > kMaxHalfBandwidth)
     {
         Log::fail("PentadiagonalReduction: half-bandwidth " + std::to_string(halfBandwidth) + ", must be 1 .. " +
                       std::to_string(kMaxHalfBandwidth),
                   grid.comm(), 1);
     }
-    m_updateProducts.resize(static_cast<std::size_t>(productHead() + 2 * m_h * m_blockSize));
+    m_updateProducts.resize(static_cast<std::size_t>(productCapacity(m_h, m_blockSize)));
+    m_products.reserve(static_cast<std::size_t>(productCapacity(m_h, m_blockSize)));
+    m_productGroups.reserve(static_cast<std::size_t>(productCapacity(m_h, m_blockSize) + 1));
     m_tupleMatrices.resize(static_cast<std::size_t>(4 * m_h * m_h));
 }
 
@@ -62,20 +68,29 @@ Index PentadiagonalReduction::vectorLeadingDimension(Index n, int gridRows)
     return CachePadding::leadingDimension(Math::ceilDiv(n, gridRows) + 2, 6, 64, 96);
 }
 
-std::size_t PentadiagonalReduction::workspaceBytes(const GridPlace &grid, Index n, Index blockSize)
+std::size_t PentadiagonalReduction::workspaceBytes(const GridPlace &grid, Index n, Index blockSize,
+                                                   Index halfBandwidth)
 {
+    const Index h = std::max<Index>(halfBandwidth, 1);
     const LocalLayout layout(n, grid.rows, grid.cols, grid.myRow, grid.myCol, blockSize);
-    const Index width = std::min(blockSize, n);
+    const Index width = panelColumns(n, blockSize, h);
     const Index ldv = vectorLeadingDimension(n, grid.rows);
     const Index panels = Math::ceilDiv(layout.localCols(), kMultiplyPanel);
-    const Index doubles = layout.ld() * width          // m_panel
-                          + 4 * ldv * width            // m_ux, m_uy, m_vx, m_vy
-                          + ldv                        // m_diagonal
-                          + 2 * ldv                    // m_packed
-                          + 4 * (width + 2)            // m_updateProducts
-                          + 2 * ldv * std::max<Index>(panels, 1);  // m_panelRows
+    const Index products = productCapacity(h, width);
+    const Index doubles = layout.ld() * width                       // m_panel
+                          + 4 * ldv * width                         // m_ux, m_uy, m_vx, m_vy
+                          + ldv                                     // m_diagonal
+                          + h                                       // m_c
+                          + h * ldv                                 // m_packed
+                          + products                                // m_updateProducts
+                          + 4 * h * h                               // m_tupleMatrices
+                          + h * ldv * std::max<Index>(panels, 1)    // m_panelRows
+                          + 2 * h + 1                               // computeReflectors' sums
+                          + h * (h + 1);                            // finalise's entries (with the vector's growth)
     return sizeof(double) * static_cast<std::size_t>(doubles) + sizeof(Index) * static_cast<std::size_t>(panels) +
-           VectorRedistribution::workspaceBytes(grid, n);
+           (sizeof(Product) + sizeof(Index)) * static_cast<std::size_t>(products + 1) +
+           2 * sizeof(double *) * static_cast<std::size_t>(h) +  // rowsToColumns' pointers to the group
+           VectorRedistribution::workspaceBytes(grid, n, h);
 }
 
 Index PentadiagonalReduction::panelCount() const
@@ -438,7 +453,21 @@ void PentadiagonalReduction::multiplyMatrix(const double *a, Index lda, Index ba
 #pragma omp for schedule(dynamic, 1) nowait
         for (Index q = panels - 1; q >= 0; --q)
         {
-            multiplyPanel(a, lda, slot, columnCount, q, packed, columnLength);
+            switch (m_chunkRows)
+            {
+                case kMultiplyChunk:
+                    multiplyPanel<kMultiplyChunk>(a, lda, slot, columnCount, q, packed, columnLength);
+                    break;
+                case kMultiplyChunk / 2:
+                    multiplyPanel<kMultiplyChunk / 2>(a, lda, slot, columnCount, q, packed, columnLength);
+                    break;
+                case kMultiplyChunk / 4:
+                    multiplyPanel<kMultiplyChunk / 4>(a, lda, slot, columnCount, q, packed, columnLength);
+                    break;
+                default:
+                    multiplyPanel<kMultiplyChunkMin>(a, lda, slot, columnCount, q, packed, columnLength);
+                    break;
+            }
         }
 #pragma omp for schedule(static)
         for (Index c = columnCount; c < columnLength; ++c)
@@ -500,6 +529,7 @@ void PentadiagonalReduction::multiplyMatrix(const double *a, Index lda, Index ba
     m_timer.lap(m_timings.multiply);
 }
 
+template <Index ChunkRows>
 void PentadiagonalReduction::multiplyPanel(const double *a, Index lda, Index slot, Index columnCount, Index panel,
                                            double *packed, Index columnLength)
 {
@@ -562,9 +592,9 @@ void PentadiagonalReduction::multiplyPanel(const double *a, Index lda, Index slo
         // it is in the cache), then each column's own further rows.
         std::fill_n(w, h * kMultiplyShare, 0.0);
         const Index common = rows(c);
-        for (Index chunk = 0; chunk < common; chunk += m_chunkRows)
+        for (Index chunk = 0; chunk < common; chunk += ChunkRows)
         {
-            const Index count = std::min(common, chunk + m_chunkRows) - chunk;
+            const Index count = std::min(common, chunk + ChunkRows) - chunk;
             for (Index k = 0; k < h; k += 2)
             {
                 for (Index g = 0; g < width; g += kMultiplyGroup)
@@ -704,6 +734,31 @@ void PentadiagonalReduction::multiplyColumnSingle(const double *__restrict a, co
     w += d;
 }
 
+template <int K>
+void PentadiagonalReduction::sumProductGroup(const Product *group, Index begin, Index end, double *sums)
+{
+    const double *x[K];
+    const double *y[K];
+    double sum[K];
+    for (int q = 0; q < K; ++q)
+    {
+        x[q] = group[q].x;
+        y[q] = group[q].y;
+        sum[q] = 0.0;
+    }
+    for (Index r = begin; r < end; ++r)
+    {
+        for (int q = 0; q < K; ++q)
+        {
+            sum[q] = sum[q] + x[q][r] * y[q][r];
+        }
+    }
+    for (int q = 0; q < K; ++q)
+    {
+        sums[group[q].place] = sums[group[q].place] + sum[q];
+    }
+}
+
 void PentadiagonalReduction::computeUpdateVectors(Index base, Index width, Index column)
 {
     const Index h = m_h;
@@ -718,7 +773,7 @@ void PentadiagonalReduction::computeUpdateVectors(Index base, Index width, Index
     const auto uPrevious = [&](Index l) { return &m_ux[static_cast<std::size_t>((slot + h + l) * m_ldv)]; };
     const auto vPrevious = [&](Index l) { return &m_vx[static_cast<std::size_t>((slot + h + l) * m_ldv)]; };
     double *products = m_updateProducts.data();  // see m_updateProducts
-    const Index head = productHead();
+    const Index head = productHead(h);
     // The products of previous column l with u_k: v_l^T u_k and u_l^T u_k.
     const auto vlu = [&](Index l, Index k) { return products[head + 2 * h * l + 2 * (h - 1 - k)]; };
     const auto ulu = [&](Index l, Index k) { return products[head + 2 * h * l + 2 * (h - 1 - k) + 1]; };
@@ -729,13 +784,21 @@ void PentadiagonalReduction::computeUpdateVectors(Index base, Index width, Index
         m_redistribution.padRows(v(k), L);
     }
 
-    // 2. The products, summed over blocks of rows (each block's sum added in order).
+    // 2. The products, summed over blocks of rows (each block's sum added in order), in groups of up to four: the
+    //    tuple's products in their order, then per previous column, for each pair of k, its four.
     m_products.clear();
+    m_productGroups.clear();
+    const auto closeGroup = [this]() { m_productGroups.push_back(static_cast<Index>(m_products.size())); };
+    m_productGroups.push_back(0);
     for (Index i = 0; i < h; ++i)
     {
         for (Index j = 0; j < h; ++j)
         {
             m_products.push_back({u(i), v(j), i * h + j});
+            if (static_cast<Index>(m_products.size()) - m_productGroups.back() == kProductGroup)
+            {
+                closeGroup();
+            }
         }
     }
     for (Index j = 1; j < h; ++j)
@@ -743,35 +806,60 @@ void PentadiagonalReduction::computeUpdateVectors(Index base, Index width, Index
         for (Index i = 0; i < j; ++i)
         {
             m_products.push_back({u(j), u(i), h * h + j * (j - 1) / 2 + i});
+            if (static_cast<Index>(m_products.size()) - m_productGroups.back() == kProductGroup)
+            {
+                closeGroup();
+            }
         }
+    }
+    if (static_cast<Index>(m_products.size()) > m_productGroups.back())
+    {
+        closeGroup();
     }
     for (Index l = 0; l < previous; ++l)
     {
-        for (Index k = h - 1; k >= 0; --k)
+        for (Index k = h - 1; k >= 0; k -= 2)
         {
             const Index place = head + 2 * h * l + 2 * (h - 1 - k);
             m_products.push_back({vPrevious(l), u(k), place});
             m_products.push_back({uPrevious(l), u(k), place + 1});
+            if (k >= 1)
+            {
+                m_products.push_back({vPrevious(l), u(k - 1), place + 2});
+                m_products.push_back({uPrevious(l), u(k - 1), place + 3});
+            }
+            closeGroup();
         }
     }
-    const Index count = previous > 0 ? head + 2 * h * previous : tupleProducts();
+    const Index count = previous > 0 ? head + 2 * h * previous : tupleProducts(h);
     std::fill_n(products, count, 0.0);
-    const auto productCount = static_cast<Index>(m_products.size());
+    const auto groups = static_cast<Index>(m_productGroups.size()) - 1;
 #pragma omp parallel
     {
         for (Index blockStart = 0; blockStart < rows; blockStart += kProductBlock)
         {
             const Index blockEnd = std::min(rows, blockStart + kProductBlock);
 #pragma omp for schedule(static)
-            for (Index p = 0; p < productCount; ++p)
+            for (Index q = 0; q < groups; ++q)
             {
-                const Product &product = m_products[static_cast<std::size_t>(p)];
-                double sum = 0.0;
-                for (Index r = blockStart; r < blockEnd; ++r)
+                const Index first = m_productGroups[static_cast<std::size_t>(q)];
+                const Index size = m_productGroups[static_cast<std::size_t>(q + 1)] - first;
+                const Product *group = &m_products[static_cast<std::size_t>(first)];
+                switch (size)
                 {
-                    sum = sum + product.x[r] * product.y[r];
+                    case 4:
+                        sumProductGroup<4>(group, blockStart, blockEnd, products);
+                        break;
+                    case 3:
+                        sumProductGroup<3>(group, blockStart, blockEnd, products);
+                        break;
+                    case 2:
+                        sumProductGroup<2>(group, blockStart, blockEnd, products);
+                        break;
+                    default:
+                        sumProductGroup<1>(group, blockStart, blockEnd, products);
+                        break;
                 }
-                products[product.place] = products[product.place] + sum;
             }
         }
     }
@@ -819,32 +907,67 @@ void PentadiagonalReduction::computeUpdateVectors(Index base, Index width, Index
             }
         }
 
-        // v := v - (U V^T + V U^T) u, the previous columns two at a time, then one (the reference: per pair one sum
-        // of four terms added to v).
+        // v := v - (U V^T + V U^T) u: per element, the previous columns two at a time (then one), each one sum of
+        // their terms added to v (the reference's arithmetic at h = 2); in passes over blocks of rows, two v_k at a
+        // time.
 #pragma omp parallel for schedule(static)
-        for (Index r = 0; r < rows; ++r)
+        for (Index block = 0; block < rows; block += kUpdateRowBlock)
         {
-            for (Index k = h - 1; k >= 0; --k)
+            const Index end = std::min(rows, block + kUpdateRowBlock);
+            for (Index k = h - 1; k >= 0; k -= 2)
             {
-                double sum = v(k)[r];
+                const bool pair = k >= 1;
+                double *__restrict vS = v(k);
+                double *__restrict vF = pair ? v(k - 1) : nullptr;
                 Index l = 0;
                 for (; l + 1 < previous; l += 2)
                 {
-                    const double ul0 = uPrevious(l)[r];
-                    const double vl0 = vPrevious(l)[r];
-                    const double ul1 = uPrevious(l + 1)[r];
-                    const double vl1 = vPrevious(l + 1)[r];
-                    const double term = -ul0 * vlu(l, k) - vl0 * ulu(l, k) - ul1 * vlu(l + 1, k) - vl1 * ulu(l + 1, k);
-                    sum = sum + term;
+                    const double *__restrict ul0 = uPrevious(l);
+                    const double *__restrict vl0 = vPrevious(l);
+                    const double *__restrict ul1 = uPrevious(l + 1);
+                    const double *__restrict vl1 = vPrevious(l + 1);
+                    const double s0v = vlu(l, k), s0u = ulu(l, k), s1v = vlu(l + 1, k), s1u = ulu(l + 1, k);
+                    if (pair)
+                    {
+                        const double f0v = vlu(l, k - 1), f0u = ulu(l, k - 1);
+                        const double f1v = vlu(l + 1, k - 1), f1u = ulu(l + 1, k - 1);
+                        for (Index r = block; r < end; ++r)
+                        {
+                            const double ws = -ul0[r] * s0v - vl0[r] * s0u - ul1[r] * s1v - vl1[r] * s1u;
+                            const double wf = -ul0[r] * f0v - vl0[r] * f0u - ul1[r] * f1v - vl1[r] * f1u;
+                            vS[r] = vS[r] + ws;
+                            vF[r] = vF[r] + wf;
+                        }
+                    }
+                    else
+                    {
+                        for (Index r = block; r < end; ++r)
+                        {
+                            const double ws = -ul0[r] * s0v - vl0[r] * s0u - ul1[r] * s1v - vl1[r] * s1u;
+                            vS[r] = vS[r] + ws;
+                        }
+                    }
                 }
                 if (l < previous)
                 {
-                    const double ul0 = uPrevious(l)[r];
-                    const double vl0 = vPrevious(l)[r];
-                    const double term = -ul0 * vlu(l, k) - vl0 * ulu(l, k);
-                    sum = sum + term;
+                    const double *__restrict ul0 = uPrevious(l);
+                    const double *__restrict vl0 = vPrevious(l);
+                    const double s0v = vlu(l, k), s0u = ulu(l, k);
+                    for (Index r = block; r < end; ++r)
+                    {
+                        const double ws = -ul0[r] * s0v - vl0[r] * s0u;
+                        vS[r] = vS[r] + ws;
+                    }
+                    if (pair)
+                    {
+                        const double f0v = vlu(l, k - 1), f0u = ulu(l, k - 1);
+                        for (Index r = block; r < end; ++r)
+                        {
+                            const double wf = -ul0[r] * f0v - vl0[r] * f0u;
+                            vF[r] = vF[r] + wf;
+                        }
+                    }
                 }
-                v(k)[r] = sum;
             }
         }
     }
@@ -930,30 +1053,49 @@ void PentadiagonalReduction::computeUpdateVectors(Index base, Index width, Index
         }
     }
     // v_j := sum_{k = j .. h - 1} v_k C(j, k) - sum_{i = j .. h - 1} u_i M(i, j), in place by ascending j (v_j is
-    // not read after it is written).
+    // not read after it is written); per element one term at a time, in passes over blocks of rows.
 #pragma omp parallel for schedule(static)
-    for (Index r = 0; r < rows; ++r)
+    for (Index block = 0; block < rows; block += kUpdateRowBlock)
     {
+        const Index end = std::min(rows, block + kUpdateRowBlock);
         for (Index j = 0; j < h; ++j)
         {
-            double sum = 0.0;
+            double *__restrict vj = v(j);
+            const double cjj = c[j + j * h];
             if (j + 1 < h)
             {
-                sum = v(j)[r] * c[j + j * h] + v(j + 1)[r] * c[j + (j + 1) * h];
+                const double *__restrict vNext = v(j + 1);
+                const double cNext = c[j + (j + 1) * h];
+                for (Index r = block; r < end; ++r)
+                {
+                    vj[r] = vj[r] * cjj + vNext[r] * cNext;
+                }
             }
             else
             {
-                sum = v(j)[r] * c[j + j * h];
+                for (Index r = block; r < end; ++r)
+                {
+                    vj[r] = vj[r] * cjj;
+                }
             }
             for (Index k = j + 2; k < h; ++k)
             {
-                sum = sum + v(k)[r] * c[j + k * h];
+                const double *__restrict vk = v(k);
+                const double cjk = c[j + k * h];
+                for (Index r = block; r < end; ++r)
+                {
+                    vj[r] = vj[r] + vk[r] * cjk;
+                }
             }
             for (Index i = j; i < h; ++i)
             {
-                sum = sum - u(i)[r] * m[i + j * h];
+                const double *__restrict ui = u(i);
+                const double mij = m[i + j * h];
+                for (Index r = block; r < end; ++r)
+                {
+                    vj[r] = vj[r] - ui[r] * mij;
+                }
             }
-            v(j)[r] = sum;
         }
     }
 

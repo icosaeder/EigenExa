@@ -14,7 +14,10 @@
  *
  * Cases: the test matrix and matrices with clustered and paired
  * eigenvalues (BI2's groups and paths), several sizes, both methods for T,
- * on the grid of the processes with their OpenMP threads.
+ * on the grid of the processes with their OpenMP threads. And the
+ * reduction alone for half-bandwidths 1 .. 64 (N6b3c): each process's heap
+ * peak during the construction and reduce() against its own
+ * PentadiagonalReduction::workspaceBytes, with the same slack.
  *
  * Not measured: what MPI, BLAS, LAPACK and ScaLAPACK allocate with malloc
  * (the estimate leaves it out too).
@@ -22,6 +25,8 @@
 #include "Checks.hpp"
 #include "EigenExa/PentaSolver.hpp"
 #include "KnownSpectrum.hpp"
+#include "PentadiagonalReduction.hpp"
+#include "ProcessGrid.hpp"
 #include "TestMatrix.hpp"
 
 #include <mpi.h>
@@ -175,6 +180,45 @@ private:
         }
     }
 
+    /// The reduction alone to half-bandwidth @p h: each process's heap peak against its workspaceBytes.
+    static void reductionCase(const ProcessGrid &grid, Index n, Index h, int rank)
+    {
+        constexpr Index kBlockSize = 48;  // PentaSolver's default reductionBlockSize
+        const LocalLayout layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), kBlockSize);
+        const Index ld = layout.ld();
+        std::vector<double> a = TestMatrix::local(n, kSeed, layout, ld);
+        const Index lde = Math::roundUp(n, 4);
+        std::vector<double> d(static_cast<std::size_t>(n));
+        std::vector<double> e(static_cast<std::size_t>(h * lde));
+
+        MPI_Barrier(MPI_COMM_WORLD);
+        const std::int64_t before = HeapCounter::live();
+        HeapCounter::resetPeak();
+        {
+            PentadiagonalReduction reduction(grid, n, kBlockSize, h, false);
+            reduction.reduce(a.data(), ld, d.data(), e.data(), lde);
+        }
+        const std::int64_t measured = HeapCounter::peak() - before;
+        const auto bound = static_cast<std::int64_t>(
+            PentadiagonalReduction::workspaceBytes(grid.place(), n, kBlockSize, h));
+        std::int64_t excess = measured - bound;
+        std::int64_t largest[2] = {measured, bound};
+        MPI_Allreduce(MPI_IN_PLACE, &excess, 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
+        MPI_Allreduce(MPI_IN_PLACE, largest, 2, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
+
+        const std::string what = "reduction, h = " + std::to_string(h) + ", n = " + std::to_string(n);
+        Checks::check(excess <= kSlackBytes, what + ": measured heap peak above the estimate by " +
+                                                 std::to_string(excess) + " bytes");
+        if (rank == 0)
+        {
+            std::printf("%-30s measured %9.3f MiB, estimate %9.3f MiB (largest process), measured/estimate %.2f\n",
+                        what.c_str(), static_cast<double>(largest[0]) / kMiB,
+                        static_cast<double>(largest[1]) / kMiB,
+                        static_cast<double>(largest[0]) / static_cast<double>(std::max<std::int64_t>(largest[1], 1)));
+            std::fflush(stdout);
+        }
+    }
+
 public:
     MemoryEstimateTest() = delete;
 
@@ -198,6 +242,15 @@ public:
                 }
                 solveCase(600, &cluster, method, rank, processes);
                 solveCase(600, &pairs, method, rank, processes);
+            }
+
+            const ProcessGrid grid(MPI_COMM_WORLD, GridOrder::ColumnMajor);
+            for (const Index h : {1, 2, 3, 8, 16, 32, 64})
+            {
+                for (const Index n : {37, 1000})
+                {
+                    reductionCase(grid, n, h, rank);
+                }
             }
 
             // The estimate needs no grid: it is the same for every process, and grows with n.

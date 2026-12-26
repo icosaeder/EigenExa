@@ -25,6 +25,16 @@ target_link_libraries(benchmark_count PRIVATE eigenexa_test_support)
 add_test(NAME count_benchmark COMMAND $<TARGET_FILE:benchmark_count> --n 300 --shifts 64 --repeat 1)
 add_test(NAME count_benchmark.h8 COMMAND $<TARGET_FILE:benchmark_count> --n 300 --h 8 --shifts 64 --repeat 1)
 
+# The reduction stage alone, for one or more half-bandwidths h (N6b3c): time, its parts, rates; a small run is a
+# smoke test.
+add_executable(benchmark_band_reduction benchmark_band_reduction.cpp)
+target_link_libraries(benchmark_band_reduction PRIVATE eigenexa_test_support)
+add_test(NAME band_reduction_benchmark
+         COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                 $<TARGET_FILE:benchmark_band_reduction> ${MPIEXEC_POSTFLAGS} --n 300 --h 2,3,16 --repeat 1)
+set_tests_properties(band_reduction_benchmark PROPERTIES
+    PROCESSORS 2 ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 300)
+
 # Solver: time (total and per stage), peak memory and accuracy of
 # PentaSolver or the Fortran reference on the deterministic test matrices.
 

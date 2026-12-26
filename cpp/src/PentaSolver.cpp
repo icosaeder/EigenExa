@@ -89,7 +89,8 @@ PentaSolver::MemoryEstimate PentaSolver::memoryEstimateAt(Index n, const GridPla
     estimate.eigenvalues = kDouble * static_cast<std::size_t>(n);
     // As solve(): d (n), e and the shifted e (2 lde each).
     estimate.band = kDouble * static_cast<std::size_t>(n + 4 * Math::roundUp(n, 4));
-    estimate.reduction = PentadiagonalReduction::workspaceBytes(place, n, options.reductionBlockSize);
+    estimate.reduction =
+        PentadiagonalReduction::workspaceBytes(place, n, options.reductionBlockSize, kHalfBandwidth);
     if (options.pentaEigensolver == PentaEigensolver::BisectAndInvIter)
     {
         estimate.pentaEigenproblem =

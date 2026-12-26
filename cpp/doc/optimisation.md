@@ -2393,7 +2393,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         comment's table now has both measurements.
         - *Reviewed (Kon): OK, all tests pass on macOS and Varuna.
           Committed.*
-    - **N6b3b** *(done; for Kon's review)*: h at run time in the
+    - **N6b3b** *(done)*: h at run time in the
       reduction.
       - `PentadiagonalReduction(grid, n, blockSize, halfBandwidth, timed)`,
         h = 1 .. 64 (kMaxHalfBandwidth: the kernel's dot products of a
@@ -2456,6 +2456,60 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         runs on 12 to 20 processes) passes.
       - Left for N6b3c: `workspaceBytes(h)` (still h = 2's), the chunk
         rows and the reduction's time per h.
+      - *Reviewed (Kon): OK, all tests pass on macOS and Varuna; the four
+        choices agreed (h = 1 .. 64, `TestBands` at h = 2, workspaceBytes
+        in N6b3c, the label "band"). Committed.*
+    - **N6b3c** *(done; for Kon's review)*: the reduction's memory and time
+      for h.
+      - `PentadiagonalReduction::workspaceBytes(grid, n, blockSize, h)`:
+        every buffer of h (m_packed, m_panelRows, m_updateProducts, the
+        products' operands and groups, the tuple's matrices, the small
+        vectors of computeReflectors and finalise, VectorRedistribution's
+        for h vectors); `PentaSolver` passes its kHalfBandwidth.
+        `test_memory_estimate` also measures the reduction alone for h = 1,
+        2, 3, 8, 16, 32, 64 (n = 37, 1000): each process's heap peak against
+        its own estimate; measured / estimate 0.89 .. 1.00 on 1, 4 and 6 (2
+        threads) processes, the shortfalls a few KiB, within the test's
+        slack as at h = 2 before.
+      - h = 2's time after N6b3b (sandbox, -march=native, n = 2000, two
+        processes): the reduction 9 % slower than N6b3a's, the panel part
+        45 %, the multiply 7 %. The panel: the general products were one
+        per pass over the rows (each sum's additions wait on each other;
+        N6b3a summed four in one pass) and the vector updates small loops
+        over h per row. Now the products in groups of up to four per pass
+        (a previous column's four at h = 2, as before), the corrections of
+        v and v := v C^T - U M in passes over blocks of 512 rows (they
+        vectorise): the panel part 12 to 20 % faster than N6b3a's. The
+        multiply: N6b3b's chunk rows were a run-time value (6 to 11 %
+        slower than the compile-time 160, the fastest of 8 repeats, n =
+        1200, one process); the chunk rows are a template parameter of
+        multiplyPanel again: 160, 80, 40 or 20, chosen by h (160 up to
+        h = 12, then halved until the 2 h vectors' rows fit 30 KiB: 80 up
+        to 24, 40 up to 48, 20 beyond); the multiply as N6b3a's. Every
+        element's arithmetic unchanged: the digests (also of the FMA builds
+        of N6b3b) as N6b3a's.
+      - `benchmarks/benchmark_band_reduction`: the reduction stage alone
+        for a list of h (`--h 2,4,8`), with `--mf`, `--chunk 160|80|40|20`
+        (a constructor argument of the reduction, 0 = by h), `--order`,
+        `--repeat`; prints its parts, GFLOP/s and the multiply's GB/s
+        (4 n^3 / (3 h) bytes: the remaining matrix read once per tuple). A
+        CTest smoke run (n = 300, h = 2, 3, 16). `benchmark_solver` gets h
+        with the option in N6b4.
+      - Sandbox (indicative only): n = 2000 on two processes, A in the
+        cache: the reduction 2.0 to 2.2 s for every h from 1 to 64, the
+        multiply 0.35 to 0.45 s (bound by its arithmetic, the same for
+        every h), the trailing update 1.4 s, the panel part 0.13 s up to
+        h = 16, 0.21 at 32, 0.27 at 64. n = 5000 on one process (A from
+        memory): the multiply 12.7 s at h = 2, 8.0 to 11.1 s at h = 16 and
+        8.3 to 10.8 s at h = 32 over the chunk sizes; the run-to-run noise
+        (about 25 %) is larger than the chunk sizes' differences, so the
+        rule stays provisional. On Varuna, with less bandwidth per core,
+        larger h should pay more: N6c (`benchmark_band_reduction --n 20000
+        --h 2,4,8,16,32`, and `--chunk` for h >= 16).
+      - Tests: the digests as N6b3a's; `reduction_invariants` (all 33,
+        the wide ones included), `memory_estimate`, `vector_redistribution`,
+        `penta_solver` on 1, 2, 4 processes, `penta_solver_families` and
+        the new `band_reduction_benchmark` pass (47 CTests).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

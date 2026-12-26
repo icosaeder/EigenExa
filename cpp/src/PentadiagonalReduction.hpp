@@ -369,9 +369,6 @@ private:
     /// Leading dimension of the vectors u and v (the reference's CSTAB_get_optdim(n / rows + 2, 6, 64, 96)).
     static Index vectorLeadingDimension(Index n, int gridRows);
 
-    /// The largest half-bandwidth the reduction takes (the kernel's dot products of a share are on the stack).
-    static constexpr Index kMaxHalfBandwidth = 64;
-
     /**
      * Local columns per panel of the matrix-vector kernel (C2): the unit of
      * work dealt to the threads and of the partial sums of U u, so that the
@@ -397,10 +394,15 @@ private:
 
     /**
      * The bytes of a chunk's rows of u and U u (2 h vectors) at most: for
-     * h > 12 the chunks have fewer rows than kMultiplyChunk, a multiple of 8
-     * (N6b3b; to be timed in N6b3c).
+     * h > 12 the chunks have kMultiplyChunk / 2, / 4 or / 8 rows (N6b3b,
+     * N6b3c). The chunk's rows are a template parameter of multiplyPanel:
+     * a run-time count made the multiply 6 to 11 % slower at h = 2
+     * (optimisation.md, N6b3c).
      */
     static constexpr Index kMultiplyChunkBytes = 30720;
+
+    /// The fewest rows per chunk: kMultiplyChunk / 8 (h up to 96 fits kMultiplyChunkBytes).
+    static constexpr Index kMultiplyChunkMin = kMultiplyChunk / 8;
 
     /// Columns per group of the kernel: an unroll-and-jam that reads and writes the rows' vectors once per group.
     static constexpr Index kMultiplyGroup = 4;
@@ -439,11 +441,15 @@ private:
      */
     std::vector<double> m_updateProducts;
 
-    /// The tuple's products in m_updateProducts: h^2 + h (h - 1) / 2.
-    Index tupleProducts() const { return m_h * m_h + m_h * (m_h - 1) / 2; }
+    /// The tuple's products in m_updateProducts for half-bandwidth @p h: h^2 + h (h - 1) / 2.
+    static Index tupleProducts(Index h) { return h * h + h * (h - 1) / 2; }
 
-    /// Where the previous columns' products start: tupleProducts() rounded up to a multiple of 2 h.
-    Index productHead() const { return Math::roundUp(tupleProducts(), 2 * m_h); }
+    /// Where the previous columns' products start: tupleProducts(h) rounded up to a multiple of 2 h.
+    static Index productHead(Index h) { return Math::roundUp(tupleProducts(h), 2 * h); }
+
+    /// The products of a tuple at most (m_updateProducts, m_products): productHead(h) + 2 h blockSize.
+    static Index productCapacity(Index h, Index blockSize) { return productHead(h) + 2 * h * blockSize; }
+
 
     /// The operands of each product of computeUpdateVectors (x, y, place in m_updateProducts).
     struct Product
@@ -452,7 +458,28 @@ private:
         const double *y;
         Index place;
     };
+
+    /**
+     * The products in groups of up to kProductGroup, consecutive in
+     * m_products: each group summed in one pass over the rows, its sums
+     * independent chains (one product per pass waits on its own additions;
+     * at h = 2 a previous column's four products are one group, as in the
+     * reference). Each sum is still in ascending order of the rows.
+     */
     std::vector<Product> m_products;
+
+    /// The products summed together in one pass at most.
+    static constexpr Index kProductGroup = 4;
+
+    /// The first product of each group in m_products, and one past the last group's end.
+    std::vector<Index> m_productGroups;
+
+    /// Sums @p K products of @p group over the rows begin .. end - 1 and adds them to their places in @p sums.
+    template <int K>
+    static void sumProductGroup(const Product *group, Index begin, Index end, double *sums);
+
+    /// Rows per task of the vector updates of computeUpdateVectors (the vectors' rows stay in the L1 cache).
+    static constexpr Index kUpdateRowBlock = 512;
 
     /// The tuple's small matrices of computeUpdateVectors, h x h each, column-major: G, C, G C^T, M.
     std::vector<double> m_tupleMatrices;
@@ -488,10 +515,12 @@ private:
      * The h vectors in passes of two (multiplyGroup, multiplyColumn), then
      * one for odd h (multiplyGroupSingle, multiplyColumnSingle), each chunk
      * of a share passed h / 2 times while it is in the cache; the chunks
-     * have m_chunkRows rows. At h = 2 one pass, the kernel of C2.
+     * have ChunkRows = m_chunkRows rows. At h = 2 one pass, the kernel of
+     * C2.
      *
      * @param slot  Panel slot of the tuple's first column (u in m_ux, m_uy).
      */
+    template <Index ChunkRows>
     void multiplyPanel(const double *a, Index lda, Index slot, Index columnCount, Index panel, double *packed,
                        Index columnLength);
 
@@ -527,6 +556,28 @@ private:
                                      double *__restrict rows, double &w);
 
 public:
+    /// The largest half-bandwidth the reduction takes (the kernel's dot products of a share are on the stack).
+    static constexpr Index kMaxHalfBandwidth = 64;
+
+    /// The columns per panel for @p blockSize and @p h: blockSize rounded up to a multiple of h, at most n.
+    static Index panelColumns(Index n, Index blockSize, Index h) { return std::min(Math::roundUp(blockSize, h), n); }
+
+    /**
+     * Rows per chunk of the multiply's kernel for @p h (m_chunkRows):
+     * kMultiplyChunk halved until the 2 h vectors' rows fit
+     * kMultiplyChunkBytes, at least kMultiplyChunkMin (160 up to h = 12, 80
+     * up to 24, 40 up to 48, 20 beyond).
+     */
+    static Index chunkRows(Index h)
+    {
+        Index rows = kMultiplyChunk;
+        while (rows > kMultiplyChunkMin && 2 * h * rows * static_cast<Index>(sizeof(double)) > kMultiplyChunkBytes)
+        {
+            rows /= 2;
+        }
+        return rows;
+    }
+
     /**
      * @brief Prepares the reduction of n x n matrices on @p grid to band
      *        form of half-bandwidth @p halfBandwidth.
@@ -539,18 +590,23 @@ public:
      *                       reference's).
      * @param timed          Whether reduce() measures the times of its parts
      *                       (timings(); Options::logTimings).
+     * @param chunkRows      The multiply's rows per chunk: 0 (default)
+     *                       chunkRows(h); else one of kMultiplyChunk / 1, 2,
+     *                       4, 8 (benchmark_band_reduction --chunk, N6b3c).
      */
-    PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth, bool timed);
+    PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth, bool timed,
+                           Index chunkRows = 0);
 
     /**
      * @brief The bytes this process's reduction of n x n matrices on @p grid
-     *        allocates (its buffers and the largest of reduce()'s), without
-     *        A (PentaSolver::memoryEstimate, S13a2), at h = 2 (for any h:
-     *        N6b3c). A bound where a size depends on the progress (the
-     *        panels' U u vectors: those of the first multiply); not the MPI's
-     *        and the BLAS's own memory.
+     *        to half-bandwidth @p halfBandwidth allocates (its buffers and
+     *        the largest of reduce()'s), without A (PentaSolver::
+     *        memoryEstimate, S13a2; any h since N6b3c). A bound where a size
+     *        depends on the progress (the panels' U u vectors: those of the
+     *        first multiply); not the MPI's and the BLAS's own memory, and
+     *        not the kernel's dot products on the threads' stacks.
      */
-    static std::size_t workspaceBytes(const GridPlace &grid, Index n, Index blockSize);
+    static std::size_t workspaceBytes(const GridPlace &grid, Index n, Index blockSize, Index halfBandwidth);
 
     PentadiagonalReduction(const PentadiagonalReduction &) = delete;
     PentadiagonalReduction &operator=(const PentadiagonalReduction &) = delete;

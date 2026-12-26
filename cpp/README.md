@@ -591,6 +591,20 @@ cpp/build/benchmarks/benchmark_count --n 20000 --repeat 9
 cpp/build/benchmarks/benchmark_count --h 8
 ```
 
+`benchmarks/benchmark_band_reduction` (built with the tests, under mpiexec)
+times the reduction stage alone to the band of half-bandwidth h, for one or
+more h (`--h 2,4,8,16`; 1 .. 64): the time, its parts (multiply, trailing
+update, panel, communication), GFLOP/s and the multiply's GB/s (the
+remaining matrix read once per tuple of h columns). `PentaSolver` reduces
+to h = 2; `--mf` is the reduction block size before its rounding up to a
+multiple of h, `--chunk 160|80|40|20` overrides the multiply's rows per
+chunk (default: chosen by h):
+
+```sh
+mpiexec -n 4 cpp/build/benchmarks/benchmark_band_reduction --n 20000 --h 2,4,8,16,32 --repeat 3
+mpiexec -n 4 cpp/build/benchmarks/benchmark_band_reduction --n 20000 --h 32 --chunk 160
+```
+
 In your own program, `PentaSolver::Options::logTimings = true` measures the
 stage times of every `solve()`, prints them (one `INFO` line from rank 0),
 and `PentaSolver::lastTimings()` returns them (without `logTimings` they are
