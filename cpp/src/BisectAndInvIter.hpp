@@ -109,9 +109,19 @@
  *     (startValue(p, row), a hash of the position and the row of T, so that
  *     the vector depends on T and p only), normalised after each;
  *  2. Rayleigh quotient iteration in double-double: rho = z^T T z / z^T z;
- *     stop when ||T z - rho z|| / ||z|| <= kRayleighResidual ||B||
- *     (2^-96 ||B||; the iteration reaches about 2^-102 ||B||, the
- *     double-double level); otherwise solve with T - mu I and normalise,
+ *     stop when ||T z - rho z|| / ||z|| <= max(kRayleighResidual ||B||,
+ *     kRayleighAngle gap) (N6c1), gap the distance of the bracket to the
+ *     neighbouring brackets of B (none at B's ends): the angle between z and
+ *     the eigenvector is at most residual / gap, so below kRayleighAngle =
+ *     2^-60, far below the rounding of z to double; the first term (2^-96
+ *     ||B||; the iteration reaches about 2^-102 ||B|| at h = 2, the
+ *     double-double level) for tight gaps. The second term matters for
+ *     wide bands: a solve's backward error grows with h, and after the
+ *     first solve in double-double the residual is at that floor (at
+ *     h = 24 a median above 2^-96 ||B||), where further solves only
+ *     scatter it; with the absolute target alone they went on to
+ *     kMaxRayleighSteps without gaining accuracy (optimisation.md, N6c1).
+ *     Otherwise solve with T - mu I and normalise,
  *     mu = rho if rho lies within the bracket widened by its width and
  *     2 eps ||B|| on both sides (else mu stays: at first the midpoint), so
  *     that the shift never leaves its eigenvalue. At most
@@ -342,7 +352,7 @@ public:
     struct VectorStatistics
     {
         int steps = 0;           ///< solves in double-double
-        bool converged = false;  ///< the residual reached kRayleighResidual ||B||
+        bool converged = false;  ///< the residual reached the target (max(kRayleighResidual ||B||, kRayleighAngle gap))
         double residual = 0.0;   ///< ||T z - rho z|| / (||z|| ||B||) in double-double, before rounding
     };
 
@@ -431,6 +441,9 @@ protected:
 
     /// The residual at which the Rayleigh quotient iteration stops, in units of ||B|| (S6): 2^-96.
     static constexpr double kRayleighResidual = 0x1p-96;
+
+    /// It also stops at a residual of this times the eigenvalue's gap (an angle error at most 2^-60; N6c1).
+    static constexpr double kRayleighAngle = 0x1p-60;
 
     /// The most solves in double-double for a separated eigenvalue (S6); about 2 are needed.
     static constexpr int kMaxRayleighSteps = 6;

@@ -77,7 +77,8 @@
  *  - eigenvalues: in the order of ascendingOrder(), each within
  *    max(2 n, 32) eps max |lambda| of DSYEVD's eigenvalue of the same rank;
  *  - every vector computed once (the statistics, summed over the processes)
- *    and reached its residual (kRayleighResidual ||B|| in double-double; for
+ *    and reached its residual (max(kRayleighResidual ||B||, kRayleighAngle
+ *    gap) in double-double, N6c1; for
  *    the groups max(kStopAngle d, 2^-205 ||B||) in quad-double);
  *  - w ascending with the column, equal eigenvalues in the order of their
  *    positions (S10b: the D&C's order); the T whose columns were moved into

@@ -2544,7 +2544,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         vectors per pass (half the passes, A's element loaded once for
         four), for h >= 16 if the whole solve chooses such h; the
         trailing update's BLAS rate.
-    - **N6b4** *(done; for Kon's review)*: h in the solver.
+    - **N6b4** *(done)*: h in the solver.
       - Decided (Kon, 2026-12-27): `Options::halfBandwidth`, 0 by default:
         the method's own default (2 for both methods for now; N6c may
         change BI2's without failing the D&C's users); an explicit h must
@@ -2588,6 +2588,83 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         (2.6, 4.3, 9.4, 23.3, 129 s), the residual about 4e-15 for every h.
         Whether the reduction's savings at large n outweigh BI2's growth is
         N6c's question (Varuna, n = 10000 to 20000).
+      - *Reviewed (Kon): OK, all tests pass on both platforms. Committed.
+        N6b complete.*
+      - Varuna (Kon, 2026-12-27; `benchmark_solver --n 20000
+        --half-bandwidth h --log-timings`, 4 processes of 2 threads, 2 x 2,
+        pinned to physical cores; one solve each, no accuracy check):
+
+        | h  | total  | reduction | BI2: bisection + vectors (exchange) | back-transf. |
+        |----|--------|-----------|-------------------------------------|--------------|
+        | 2  | 272 s  | 165 s     | 57 s: 34 + 22 (0.8)                 | 51 s         |
+        | 4  | 265 s  | 99 s      | 116 s: 75 + 40 (0.8)                | 51 s         |
+        | 8  | 395 s  | 66 s      | 277 s: 193 + 81 (2.9)               | 51 s         |
+        | 16 | 1204 s | 55 s      | 1099 s: 466 + 601 (32)              | 51 s         |
+
+        At n = 20000 h = 4 is the best, by 2.5 %. BI2's bisection grows 2.2
+        to 2.6 times per doubling of h; its vectors 1.8 to 2.0 times up to
+        h = 8, but 7.4 times from 8 to 16: 3.7 double-double steps per
+        vector at h = 16 against 1.0 below. Scaled to larger n (the
+        reduction and the back-transformation as n^3, BI2 as n^2; an
+        extrapolation from one size and grid): n = 100000 h = 4 and 8 about
+        equal (21500 s against 28300 at h = 2), n = 575000 h = 8 the best
+        (3.0e6 s against 5.2e6 at h = 2, 3.4e6 at h = 16). On many nodes
+        the reduction's communication grows, BI2's hardly: larger h gains
+        more. So the best h depends on n.
+    - **N6c**: the choice of h. Plan (Kon, 2026-12-27):
+      - **N6c1**: the extra double-double steps of BI2's vectors at wide
+        bands (they grow with n and h, and could reach h = 8 at the target
+        size): cause and remedy.
+      - **N6c2**: the extrapolation checked on Varuna: h = 2, 4, 8 at n =
+        30000, one of them with `--check`.
+      - **N6c3**: the automatic h (`Options::halfBandwidth` = 0): a cost
+        model of n (and the grid), calibrated on those measurements.
+      - Later: BI2's count per h (2.2 to 2.6 times per doubling), and the
+        multiply kernel with four vectors per pass if h >= 16 pays.
+    - **N6c1** *(done; for Kon's review)*: the extra double-double steps.
+      - Sandbox (n = 3000): 1.0 steps per vector up to h = 16 at n <= 3000,
+        2.9 at h = 24; on Varuna 3.7 at h = 16, n = 20000. A trace of every
+        vector's residual per step (a scratch build, one process): not the
+        eigenvalues (the brackets 4e-16 ||B|| wide, the gaps to the
+        neighbours about 1e-4 ||B||), but the stopping rule. The Rayleigh
+        quotient iteration stops at ||T z - rho z|| <= 2^-96 ||B|| =
+        1.26e-29 ||B|| (S6, set at h = 2, where it reaches about 2^-102).
+        After the first solve in double-double the residual is at the
+        floor of the solve's backward error, which grows with h (the
+        band's elimination with partial pivoting: about 1, 5, 100, 55 eps
+        at h = 2, 8, 12, 16, N6a1): at h = 16 its median 1.5e-30, its
+        largest 8e-29; at h = 24 its median 1.6e-29, above the target. Then
+        the next solves scatter about the floor (1e-30 to 5e-27) until one
+        lands below the target, or stop at kMaxRayleighSteps: at h = 16 64
+        of 3000 vectors needed more than one solve, 3 all six, 2 ended
+        above the target; at h = 24 1704 more than one, 823 all six, 728
+        above (counted as unconverged; the log line does not show the
+        count). The results are as accurate as at h = 16 (residual 4.9e-15,
+        orthogonality 8.6e-17): the extra solves buy nothing.
+      - The remedy, tried in the scratch build: a target relative to the
+        vector's gap, ||T z - rho z|| <= max(2^-96 ||B||, 2^-60 gap), gap
+        the distance of its bracket to the neighbouring brackets in its
+        block (an angle error at most residual / gap: below eps / 256, so
+        the rounding to double dominates). Test matrix, n = 3000, two
+        processes: h = 2 unchanged bit for bit (w and z); h = 16 w the
+        same, z differing in the few vectors that stop earlier, the same
+        residual and orthogonality; h = 24 2.9 -> 1.0 steps per vector, the
+        vectors 133 -> 51 s, w the same, residual 4.92e-15 and
+        orthogonality 8.67e-17 as before. Close pairs (pairs 1e-12, n =
+        1200): their gaps keep the old target under both rules (1.3, 1.8,
+        1.9, 2.5 steps per vector at h = 2, 8, 16, 24 either way), and the
+        orthogonality stays 9.5e-17 to 9.6e-17 at every h, the eigenvalue
+        error 1 to 1.5 ulps: the vectors that stop above the target are
+        still accurate (residual / gap is pessimistic).
+      - Implemented (Kon: agreed): `BisectAndInvIter::separatedVector`
+        stops at max(kRayleighResidual ||B||, kRayleighAngle min(gap,
+        ||B||)), kRayleighAngle = 2^-60, the gap from the neighbouring
+        brackets of the block (none at its ends); S6's description and the
+        test's accordingly. BI2's log line now shows the separated vectors
+        above their target residual and the 212-bit path's unconverged
+        vectors (both counted before, but not shown). The digests (n =
+        1500 np 1 and 4, 1200 degenerate and cluster_1e-14, 900 double) as
+        before: at h = 2 no vector of them stops earlier.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

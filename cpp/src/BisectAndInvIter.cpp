@@ -460,7 +460,18 @@ BisectAndInvIter::VectorStatistics BisectAndInvIter::separatedVector(Index p, do
     const double slack = (high - low) + 2.0 * kEps * norm;
     const DoubleDouble lowest = DoubleDouble(low) - DoubleDouble(slack);
     const DoubleDouble highest = DoubleDouble(high) + DoubleDouble(slack);
-    const double target = kRayleighResidual * norm;
+    // The target: the residual that keeps the angle error below kRayleighAngle, for the gap to the neighbouring
+    // brackets of the block (infinite at its ends, so at most ||B|| counts), or kRayleighResidual ||B||.
+    double gap = std::numeric_limits<double>::infinity();
+    if (p > block.first)
+    {
+        gap = std::min(gap, low - m_upper[static_cast<std::size_t>(p - 1)]);
+    }
+    if (p + 1 < block.end)
+    {
+        gap = std::min(gap, m_lower[static_cast<std::size_t>(p + 1)] - high);
+    }
+    const double target = std::max(kRayleighResidual * norm, kRayleighAngle * std::min(gap, norm));
     std::vector<DoubleDouble> x(z, z + n);
     std::vector<DoubleDouble> y(static_cast<std::size_t>(n));
     BandFactors<DoubleDouble> factors;
@@ -2032,17 +2043,19 @@ std::string BisectAndInvIter::Statistics::describe() const
     const auto perVector = [](Index work, Index vectors) {
         return vectors > 0 ? static_cast<double>(work) / static_cast<double>(vectors) : 0.0;
     };
-    char line[640];
+    char line[768];
     std::snprintf(line, sizeof(line),
-                  "%lld blocks; %lld separated eigenvalues (%.1f double-double steps per vector); 212-bit path %lld "
-                  "vectors (%.1f + %.1f counts in double-double + quad-double per vector, %.1f more shared, %lld by "
-                  "quad-double Rayleigh quotients), safety net %lld sub-groups (%lld vectors, largest %lld, %lld "
-                  "absorbed); block path %lld groups (%lld vectors, largest %lld); %lld items in %lld rounds (%lld vectors in one "
-                  "round at most); %lld columns moved into the order in %lld rounds",
+                  "%lld blocks; %lld separated eigenvalues (%.1f double-double steps per vector, %lld above the "
+                  "target residual); 212-bit path %lld vectors (%.1f + %.1f counts in double-double + quad-double "
+                  "per vector, %.1f more shared, %lld by quad-double Rayleigh quotients, %lld unconverged), safety "
+                  "net %lld sub-groups (%lld vectors, largest %lld, %lld absorbed); block path %lld groups (%lld "
+                  "vectors, largest %lld); %lld items in %lld rounds (%lld vectors in one round at most); %lld "
+                  "columns moved into the order in %lld rounds",
                   static_cast<long long>(blocks), static_cast<long long>(separated.vectors),
-                  perVector(separated.steps, separated.vectors), static_cast<long long>(groups.vectors),
-                  perVector(groups.countsDD, groups.vectors), perVector(groups.countsQD, groups.vectors),
-                  perVector(groups.countsShared, groups.vectors), static_cast<long long>(groups.quadDoubleVectors),
+                  perVector(separated.steps, separated.vectors), static_cast<long long>(separated.unconverged),
+                  static_cast<long long>(groups.vectors), perVector(groups.countsDD, groups.vectors),
+                  perVector(groups.countsQD, groups.vectors), perVector(groups.countsShared, groups.vectors),
+                  static_cast<long long>(groups.quadDoubleVectors), static_cast<long long>(groups.unconverged),
                   static_cast<long long>(groups.nets), static_cast<long long>(groups.netVectors),
                   static_cast<long long>(groups.largestNet),
                   static_cast<long long>(groups.absorbed), static_cast<long long>(groups.blockGroups),
