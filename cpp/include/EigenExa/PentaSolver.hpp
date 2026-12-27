@@ -75,11 +75,20 @@ public:
     /// Tuning parameters; the defaults are those of the reference, but for the method for T (BI2).
     struct Options
     {
-        /// Block size of the reduction (m_forward); even, as the reduction works on pairs of columns.
+        /// Block size of the reduction (m_forward), positive; rounded up to a multiple of the half-bandwidth
+        /// (the reduction works on tuples of h columns; D22 since N6b4).
         Index reductionBlockSize = 48;
         Index backTransformBlockSize = 128;            ///< Block size of the back-transformation (m_backward).
         GridOrder gridOrder = GridOrder::ColumnMajor;  ///< Rank order of the process grid (Types.hpp).
         PentaEigensolver pentaEigensolver = PentaEigensolver::BisectAndInvIter;  ///< The method for T.
+        /**
+         * Half-bandwidth h of the band T the matrix is reduced to (N6b4): 0 (the default) the method's own
+         * choice, kDefaultHalfBandwidth (pentadiagonal) for now; else BI2 takes h = 2, 3, 4, 6, 8, 12, 16,
+         * 24, 32, the divide-and-conquer 2 only (it is written for pentadiagonal T). Another value fails.
+         * A larger h makes the reduction faster (it reads the matrix once per h columns) and BI2 slower
+         * (its work per eigenvalue grows about as h^2).
+         */
+        Index halfBandwidth = 0;
         /// Measure the times of the stages and their parts (lastTimings(); otherwise they are all 0) and,
         /// after each solve(), write the times and the statistics to stderr on rank 0: the reduction's
         /// dependent pairs of columns, with the divide-and-conquer its deflation per level of merges, with
@@ -226,8 +235,11 @@ public:
     };
 
 private:
-    /// Half-bandwidth of the pentadiagonal matrix (MBAND).
-    static constexpr Index kHalfBandwidth = 2;
+    /// The half-bandwidth of T for @p options: Options::halfBandwidth, or kDefaultHalfBandwidth for 0.
+    static Index halfBandwidthOf(const Options &options)
+    {
+        return options.halfBandwidth != 0 ? options.halfBandwidth : kDefaultHalfBandwidth;
+    }
 
     Options m_options;
     std::unique_ptr<ProcessGrid> m_grid;
@@ -272,6 +284,12 @@ public:
 
     /// The options given at construction.
     const Options &options() const { return m_options; }
+
+    /// The half-bandwidth of T this solver reduces to: Options::halfBandwidth, or the method's default for 0.
+    Index halfBandwidth() const { return halfBandwidthOf(m_options); }
+
+    /// The half-bandwidth for 0 in Options::halfBandwidth (both methods): pentadiagonal.
+    static constexpr Index kDefaultHalfBandwidth = 2;
 
     /// Stage times of the last solve() on this process (all zero before the first, and without logTimings).
     const Timings &lastTimings() const { return m_timings; }

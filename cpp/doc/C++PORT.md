@@ -559,7 +559,7 @@ Behaviour compared with `eigen_sx` (mode `'A'`):
   (A is destroyed either way).
 - New checks: `n >= 0`, `lda`, `ldz >= layout(n).ld()`, positive block sizes,
   an even reduction block size (D22; odd ones give wrong eigenpairs in
-  `eigen_sx`), and the same number of OpenMP threads on all processes (as `eigen_init`
+  `eigen_sx`; since N6b4 rounded up to a multiple of h instead), and the same number of OpenMP threads on all processes (as `eigen_init`
   did, but at every `solve()`, since the number can change in between).
 
 ### D15. Scaling bounds that the solver can actually handle. **Agreed** (proposed in step 2.1, implemented in 2.2)
@@ -868,7 +868,15 @@ there is just one (rows divides cols: square grids as in the reference,
 1 x p without communication, 2 x 4, ...). Both vectors of a pair travel in
 one message, as in the reference.
 
-### D22. The reduction block size must be even. **Agreed** (Phase 4 plan, implemented in step 4.0)
+### D22. The reduction block size must be even. **Agreed** (Phase 4 plan, implemented in step 4.0), **superseded in N6b4**
+
+*Superseded* (optimisation.md, N6b4; Kon, 2026-12-27): with the
+half-bandwidth h an option (`Options::halfBandwidth`), the reduction works
+on tuples of h columns and rounds its block size up to a multiple of h
+(N6b3b); `PentaSolver` accepts any positive block size. A fixed rule
+"a multiple of h" would make the default 48 fail at h = 32. The failure
+test `penta_solver_odd_block_size` became a check that 47 gives 48's
+results bit for bit (`test_penta_solver`). The original decision:
 
 With an odd block size the reference computes wrong eigenpairs, silently
 (section 6, "Other reference bugs"). Decision: `PentaSolver` fails

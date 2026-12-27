@@ -2459,7 +2459,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
       - *Reviewed (Kon): OK, all tests pass on macOS and Varuna; the four
         choices agreed (h = 1 .. 64, `TestBands` at h = 2, workspaceBytes
         in N6b3c, the label "band"). Committed.*
-    - **N6b3c** *(done; for Kon's review)*: the reduction's memory and time
+    - **N6b3c** *(done)*: the reduction's memory and time
       for h.
       - `PentadiagonalReduction::workspaceBytes(grid, n, blockSize, h)`:
         every buffer of h (m_packed, m_panelRows, m_updateProducts, the
@@ -2510,6 +2510,84 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         the wide ones included), `memory_estimate`, `vector_redistribution`,
         `penta_solver` on 1, 2, 4 processes, `penta_solver_families` and
         the new `band_reduction_benchmark` pass (47 CTests).
+      - *Reviewed (Kon): OK, all tests pass everywhere; the separate
+        benchmark agreed. Committed.*
+      - Varuna (Kon, 2026-12-27; n = 20000, 4 processes of 2 threads on a
+        2 x 2 grid, pinned to physical cores, fastest of 3):
+
+        | h  | reduction        | multiply | its GB/s | trailing | panel |
+        |----|------------------|----------|----------|----------|-------|
+        | 2  | 164.7 s          | 136.4 s  | 39.1     | 22.5 s   | 4.9 s |
+        | 4  | 98.6 s (1.7x)    | 71.7 s   | 37.2     | 22.5 s   | 3.4 s |
+        | 8  | 65.9 s (2.5x)    | 39.3 s   | 33.9     | 22.6 s   | 3.1 s |
+        | 16 | 54.2 s (3.0x)    | 27.1 s   | 24.6     | 22.8 s   | 3.4 s |
+        | 32 | 59.9 s (2.8x)    | 31.7 s   | 10.5     | 22.0 s   | 5.1 s |
+
+        Up to h = 8 the multiply is bound by the memory (34 to 39 GB/s,
+        its time about 1 / h): A read once per tuple works. From h = 16 by
+        its arithmetic ((2/3) n^3 for every h: 197 GFLOP/s at h = 16, about
+        25 per core; each pass loads A's elements for two vectors only); at
+        h = 32 the 16 passes per chunk and 64 vectors' rows cost more. The
+        trailing update about 22.5 s for every h (about 30 GFLOP/s per core
+        in the BLAS).
+      - The chunk rows (`--chunk 160` against the rule's): h = 16 26.9
+        against 27.1 s (80), h = 32 32.1 against 31.7 s (40): under 2 %.
+        *Decision* (Kon): keep the rule and `--chunk`; the template costs
+        nothing at run time and leaves the choice to users who tune for
+        their machines.
+      - The block size at h = 16 (`--mf`, fastest of 2): 48 54.2 s, 64
+        54.1, 96 55.1, 128 55.9, 192 57.6; the trailing update 22.8, 22.0,
+        21.9, 22.0, 21.5 s (hardly any gain from the larger rank), the
+        panel 3.4, 4.0, 4.9, 5.9, 8.0 s. The default 48 (64 at h = 32)
+        stays.
+      - For N6c (Kon looks forward to it): a multiply kernel with four
+        vectors per pass (half the passes, A's element loaded once for
+        four), for h >= 16 if the whole solve chooses such h; the
+        trailing update's BLAS rate.
+    - **N6b4** *(done; for Kon's review)*: h in the solver.
+      - Decided (Kon, 2026-12-27): `Options::halfBandwidth`, 0 by default:
+        the method's own default (2 for both methods for now; N6c may
+        change BI2's without failing the D&C's users); an explicit h must
+        suit the method: BI2 2, 3, 4, 6, 8, 12, 16, 24, 32
+        (SupportedHalfBandwidths), the D&C 2 only, else `Log::fail` at the
+        construction. The reduction block size: any positive value, rounded
+        up to a multiple of h (D22 superseded: a fixed "multiple of h"
+        would fail the default 48 at h = 32). The back-transformation's
+        block stays as it is: its reflectors do not come in tuples, and
+        every block size works for every h (the wide reduction tests use
+        1, 4, 5, 16, 128 with h = 3 .. 32); the plan's "a multiple of h"
+        is dropped.
+      - `PentaSolver`: `halfBandwidth()` (the h used), the public
+        `kDefaultHalfBandwidth` (2); `solve()` reduces to h, moves the h
+        superdiagonals to the front for the methods (part k, T(i, i + k +
+        1) at i, zero-padded to n; at h = 2 the reference's arithmetic), BI2
+        on the band of h, the back-transformation with h. The memory
+        estimate: the band n + 2 h lde doubles, the reduction's, BI2's and
+        the back-transformation's workspace for h. The reduction's log line
+        has h.
+      - `benchmark_solver --half-bandwidth H` (also with `--dryrun`); the
+        summary's `h=` after `penta_eigensolver=` (the dry-run CTest's
+        pattern accordingly); `red_multiply_gbs` with 4 n^3 / (3 h) bytes.
+      - Tests: `test_penta_solver`: BI2 for every supported h > 2, n = 1
+        .. 211, two grid orders and block sizes (48/128, 16/64 with an odd
+        padding), against the D&C's eigenvalues at h = 2 (128 solves; the
+        residual and orthogonality below 1e-12); `Options{}.halfBandwidth`
+        0 and `halfBandwidth()` 2; the block size's rounding bit for bit
+        (47 / 48 at h = 2 with both methods, 46 / 48 at h = 3, 33 / 48 at
+        h = 16). The failure test `penta_solver_odd_block_size` replaced by
+        `penta_solver_half_bandwidth_bi2` (h = 5) and `..._dc` (h = 4).
+        `test_memory_estimate`: the solver with BI2 for h = 3, 8, 16, 32
+        (n = 1000, and 600 with clustered eigenvalues): measured / estimate
+        0.32 .. 0.72 (BI2's estimate a bound over all inputs, 0.40 .. 0.41
+        at h = 2 on the same grid). The digests at h = 2 as N6b3a's. The
+        CTest subset passes (168 tests: all but the BI2 wide and
+        adversarial runs and the solvers' runs on 12 to 20 processes).
+      - Sandbox, n = 2000 on two processes (A in the cache, so the
+        reduction gains nothing; indicative only): the solve 6.3 s at h = 2,
+        7.9 at 4, 13.1 at 8, 27.0 at 16, 133 at 32, all of the growth in BI2
+        (2.6, 4.3, 9.4, 23.3, 129 s), the residual about 4e-15 for every h.
+        Whether the reduction's savings at large n outweigh BI2's growth is
+        N6c's question (Varuna, n = 10000 to 20000).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

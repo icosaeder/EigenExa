@@ -8,9 +8,9 @@
  *                    [--magnitude M] [--order C|R] [--mf M] [--mb M] [--repeat R] [--check]
  *                    [--eigenvalues FILE] [--tol-residual T] [--tol-orthogonality T]
  *                    [--check-samples K] [--digest] [--log-timings] [--bandwidth] [--spectrum FAMILY]
- *                    [--bi2-round-mib M]
+ *                    [--bi2-round-mib M] [--half-bandwidth H]
  *   benchmark_solver --dryrun [--processes P] [--threads T] [--memory-per-process GIB]
- *                    [--penta-eigensolver dc|bi2] [--n N] [--mf M] [--mb M]
+ *                    [--penta-eigensolver dc|bi2] [--n N] [--mf M] [--mb M] [--half-bandwidth H]
  *
  *   --impl           solver: PentaSolver (penta, default) or the reference's eigen_sx
  *                    (reference: only in builds with the reference, n < 2^31)
@@ -20,6 +20,11 @@
  *                    or bi2, BI2 (optimisation.md, route P); default: the
  *                    library's default (bi2, Q36), with --impl reference dc
  *                    (the reference has only its D&C)
+ *   --half-bandwidth PentaSolver's Options::halfBandwidth (N6b4): the band T the
+ *                    matrix is reduced to; bi2 2, 3, 4, 6, 8, 12, 16, 24, 32, dc 2
+ *                    only; default 0, the library's default (2); the summary's
+ *                    h is the one used (2 with --impl reference, which has
+ *                    only 2)
  *   --bi2-round-mib  BI2: Options::bisectAndInvIterRoundBytes in MiB (default
  *                    256; Q43): smaller makes its exchange take more rounds
  *                    from smaller n on, to measure their cost
@@ -82,7 +87,7 @@
  *                    if the estimated peak exceeds it
  *
  * The last line of the output is a machine-readable summary, e.g.
- *   RESULT impl=penta n=1000 p=4 grid=2x2 threads=1 time=0.84 ... residual=... ...
+ *   RESULT impl=penta penta_eigensolver=bi2 h=2 matrix=test n=1000 p=4 grid=2x2 ... time=0.84 ... residual=...
  *
  * time: wall-clock time of the solve (minimum over the repeats), measured
  * between barriers. nominal_gflops: (10/3) n^3 / time, i.e. the reduction
@@ -110,8 +115,9 @@
  * of optimisation.md 5.2.1 (leading terms): red_gflops = (4/3) n^3 /
  * reduction, red_trailing_gflops = (2/3) n^3 / red_trailing (the half of
  * the reduction's flops in the trailing update), red_multiply_gbs =
- * (2/3) n^3 bytes / red_multiply (the upper triangle read once per pair by
- * v := A u, the bound of 5.2.1, to compare with bandwidth_gbs), with the
+ * 4 n^3 / (3 h) bytes / red_multiply (the upper triangle read once per
+ * tuple of h columns by v := A u, (2/3) n^3 at h = 2, the bound of 5.2.1,
+ * to compare with bandwidth_gbs), with the
  * D&C dc_pdgemm_gflops = dc_pdgemm_gflop / dc_pdgemm (counted flops), and
  * bt_gflops = 2 n^3 / backtransform; GFLOP/s and GB/s of all processes
  * together. bandwidth_gbs (with --bandwidth): the triad's bandwidth of all
@@ -182,6 +188,7 @@ private:
         char order = 'C';
         int mForward = 48;
         int mBackward = 128;
+        int halfBandwidth = 0;  // --half-bandwidth; 0: the library's default
         int repeat = 1;
         bool check = false;
         Index checkSamples = 0;  // 0: computed; otherwise estimated from this many random vectors
@@ -251,6 +258,10 @@ private:
             else if (arg == "--order" && hasValue)
             {
                 o.order = argv[++i][0];
+            }
+            else if (arg == "--half-bandwidth" && hasValue)
+            {
+                o.halfBandwidth = std::atoi(argv[++i]);
             }
             else if (arg == "--mf" && hasValue)
             {
@@ -351,6 +362,10 @@ private:
         {
             Log::fail(kProgram + ": --penta-eigensolver bi2 needs --impl penta", MPI_COMM_WORLD, 2);
         }
+        if (o.impl == "reference" && o.halfBandwidth != 0 && o.halfBandwidth != 2)
+        {
+            Log::fail(kProgram + ": --impl reference has the half-bandwidth 2 only", MPI_COMM_WORLD, 2);
+        }
         if (!o.spectrum.empty())
         {
             spectrumOf(o.spectrum);
@@ -388,12 +403,19 @@ private:
         return o;
     }
 
+    /// The half-bandwidth of the run: --half-bandwidth, or the library's default for 0 (the reference's is 2).
+    static int usedHalfBandwidth(const Options &o)
+    {
+        return o.halfBandwidth != 0 ? o.halfBandwidth : static_cast<int>(PentaSolver::kDefaultHalfBandwidth);
+    }
+
     /// PentaSolver's options from the command line's.
     static PentaSolver::Options pentaOptions(const Options &o)
     {
         PentaSolver::Options options;
         options.reductionBlockSize = o.mForward;
         options.backTransformBlockSize = o.mBackward;
+        options.halfBandwidth = o.halfBandwidth;
         options.gridOrder = EigenExa::ProcessGrid::orderFromLetter(o.order);
         options.pentaEigensolver = o.pentaEigensolver == "bi2" ? PentaSolver::PentaEigensolver::BisectAndInvIter
                                                               : PentaSolver::PentaEigensolver::DivideAndConquer;
@@ -436,11 +458,12 @@ private:
             {
                 std::printf("  available                   %12.1f: %s\n", limitMiB, fits ? "fits" : "DOES NOT FIT");
             }
-            std::printf("RESULT dryrun impl=penta penta_eigensolver=%s n=%lld p=%d grid=%dx%d threads=%d mf=%d mb=%d "
-                        "matrices_mib=%.1f eigenvalues_mib=%.1f band_mib=%.1f reduction_mib=%.1f "
+            std::printf("RESULT dryrun impl=penta penta_eigensolver=%s h=%d n=%lld p=%d grid=%dx%d threads=%d mf=%d "
+                        "mb=%d matrices_mib=%.1f eigenvalues_mib=%.1f band_mib=%.1f reduction_mib=%.1f "
                         "penta_eigenproblem_mib=%.1f backtransform_mib=%.1f solver_mib=%.1f peak_mib=%.1f "
                         "input_dependent=%d",
-                        o.pentaEigensolver.c_str(), static_cast<long long>(o.n), processes, rows, processes / rows,
+                        o.pentaEigensolver.c_str(), usedHalfBandwidth(o), static_cast<long long>(o.n), processes,
+                        rows, processes / rows,
                         threads, o.mForward, o.mBackward, mib(estimate.matrices), mib(estimate.eigenvalues),
                         mib(estimate.band), mib(estimate.reduction), mib(estimate.pentaEigenproblem),
                         mib(estimate.backTransformation), mib(estimate.solver()), mib(estimate.peak()),
@@ -845,11 +868,12 @@ public:
         {
             const double nominalFlops =
                 10.0 / 3.0 * static_cast<double>(o.n) * static_cast<double>(o.n) * static_cast<double>(o.n);
-            std::printf("RESULT impl=%s penta_eigensolver=%s matrix=%s n=%lld seed=%llu p=%d grid=%dx%d order=%c "
-                        "threads=%d "
+            std::printf("RESULT impl=%s penta_eigensolver=%s h=%d matrix=%s n=%lld seed=%llu p=%d grid=%dx%d "
+                        "order=%c threads=%d "
                         "time=%.6f mean_time=%.6f nominal_gflops=%.3f "
                         "peak_rss_mib=%.1f residual=%.3e orthogonality=%.3e",
-                        o.impl.c_str(), o.pentaEigensolver.c_str(), o.spectrum.empty() ? "test" : o.spectrum.c_str(),
+                        o.impl.c_str(), o.pentaEigensolver.c_str(), usedHalfBandwidth(o),
+                        o.spectrum.empty() ? "test" : o.spectrum.c_str(),
                         static_cast<long long>(o.n),
                         static_cast<unsigned long long>(o.seed), size, gridRows, gridCols, o.order,
                         omp_get_max_threads(), bestTime, sumTime / o.repeat, 1e-9 * nominalFlops / bestTime, peakRss,
@@ -871,7 +895,7 @@ public:
                             bestStages[10], bestStages[11], bestStages[12]);
                 std::printf(" red_gflops=%.3f red_trailing_gflops=%.3f red_multiply_gbs=%.3f",
                             rate(4.0 / 3.0 * cube, bestStages[1]), rate(2.0 / 3.0 * cube, bestStages[10]),
-                            rate(2.0 / 3.0 * cube, bestStages[9]));
+                            rate(4.0 / (3.0 * usedHalfBandwidth(o)) * cube, bestStages[9]));
                 std::printf(" bt_single=%.6f bt_gather=%.6f bt_products=%.6f bt_allreduce=%.6f bt_update=%.6f",
                             bestStages[13], bestStages[14], bestStages[15], bestStages[16], bestStages[17]);
                 std::printf(" bt_gflops=%.3f", rate(2.0 * cube, bestStages[3]));

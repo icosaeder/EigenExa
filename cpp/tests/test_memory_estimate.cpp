@@ -17,7 +17,8 @@
  * on the grid of the processes with their OpenMP threads. And the
  * reduction alone for half-bandwidths 1 .. 64 (N6b3c): each process's heap
  * peak during the construction and reduce() against its own
- * PentadiagonalReduction::workspaceBytes, with the same slack.
+ * PentadiagonalReduction::workspaceBytes, with the same slack. And the
+ * solver with BI2 for h = 3, 8, 16, 32 (Options::halfBandwidth, N6b4).
  *
  * Not measured: what MPI, BLAS, LAPACK and ScaLAPACK allocate with malloc
  * (the estimate leaves it out too).
@@ -129,10 +130,11 @@ private:
 
     /// One case: solves, measures, checks and prints.
     static void solveCase(Index n, const Spectrum *spectrum, PentaSolver::PentaEigensolver method, int rank,
-                          int processes)
+                          int processes, Index halfBandwidth = 0)
     {
         PentaSolver::Options options;
         options.pentaEigensolver = method;
+        options.halfBandwidth = halfBandwidth;
         PentaSolver solver(MPI_COMM_WORLD, options);
         const LocalLayout layout = solver.layout(n);
         const Index ld = layout.ld();
@@ -162,7 +164,9 @@ private:
             PentaSolver::memoryEstimate(n, processes, omp_get_max_threads(), options);
         const auto bound = static_cast<std::int64_t>(estimate.solver());
         const bool dc = method == PentaSolver::PentaEigensolver::DivideAndConquer;
-        const std::string what = std::string(dc ? "D&C" : "BI2") + ", n = " + std::to_string(n) + ", " +
+        const std::string what = std::string(dc ? "D&C" : "BI2") +
+                                 (halfBandwidth != 0 ? ", h = " + std::to_string(halfBandwidth) : std::string()) +
+                                 ", n = " + std::to_string(n) + ", " +
                                  (spectrum == nullptr ? std::string("test matrix") : spectrum->name());
         Checks::check(measured <= bound + kSlackBytes, what + ": measured heap peak " + std::to_string(measured) +
                                                            " bytes above the estimate " + std::to_string(bound));
@@ -242,6 +246,12 @@ public:
                 }
                 solveCase(600, &cluster, method, rank, processes);
                 solveCase(600, &pairs, method, rank, processes);
+            }
+            // The solver with BI2 on wider bands (N6b4).
+            for (const Index h : {3, 8, 16, 32})
+            {
+                solveCase(1000, nullptr, PentaSolver::PentaEigensolver::BisectAndInvIter, rank, processes, h);
+                solveCase(600, &cluster, PentaSolver::PentaEigensolver::BisectAndInvIter, rank, processes, h);
             }
 
             const ProcessGrid grid(MPI_COMM_WORLD, GridOrder::ColumnMajor);

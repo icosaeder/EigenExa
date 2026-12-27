@@ -5,6 +5,7 @@
 #include "EigenExa/PentaSolver.hpp"
 
 #include "BackTransformation.hpp"
+#include "BandKernels.hpp"
 #include "DivideAndConquer.hpp"
 #include "BisectAndInvIter.hpp"
 #include "Lapack.hpp"
@@ -44,12 +45,23 @@ PentaSolver::PentaSolver(MPI_Comm comm, const Options &options) :
                       std::to_string(m_options.backTransformBlockSize) + ")",
                   solverComm, 1);
     }
-    // The reduction works on pairs of columns, panel by panel; with an odd
-    // block size the reference computes wrong eigenpairs (doc/C++PORT.md, D22).
-    if (m_options.reductionBlockSize % 2 != 0)
+    // The half-bandwidth: one the method supports (BI2's kernels; the D&C is written for pentadiagonal T).
+    // The reduction block size needs no check: the reduction rounds it up to a multiple of h (D22 since N6b4;
+    // with an odd one the reference computed wrong eigenpairs).
+    const Index h = halfBandwidth();
+    if (m_options.pentaEigensolver == PentaEigensolver::BisectAndInvIter)
     {
-        Log::fail("PentaSolver: the reduction block size must be even (" +
-                      std::to_string(m_options.reductionBlockSize) + " given)",
+        if (h > kMaxHalfBandwidth || !BandDispatch::isSupported(static_cast<int>(h)))
+        {
+            Log::fail("PentaSolver: half-bandwidth " + std::to_string(m_options.halfBandwidth) +
+                          " not supported by BI2 (0 for the default, or 2, 3, 4, 6, 8, 12, 16, 24, 32)",
+                      solverComm, 1);
+        }
+    }
+    else if (m_options.halfBandwidth != 0 && m_options.halfBandwidth != kDefaultHalfBandwidth)
+    {
+        Log::fail("PentaSolver: half-bandwidth " + std::to_string(m_options.halfBandwidth) +
+                      " with the divide-and-conquer, which takes 2 only (or 0 for the default)",
                   solverComm, 1);
     }
 }
@@ -87,23 +99,21 @@ PentaSolver::MemoryEstimate PentaSolver::memoryEstimateAt(Index n, const GridPla
     const LocalLayout local(n, place.rows, place.cols, place.myRow, place.myCol, options.backTransformBlockSize);
     estimate.matrices = 2 * kDouble * static_cast<std::size_t>(local.localSize());
     estimate.eigenvalues = kDouble * static_cast<std::size_t>(n);
-    // As solve(): d (n), e and the shifted e (2 lde each).
-    estimate.band = kDouble * static_cast<std::size_t>(n + 4 * Math::roundUp(n, 4));
-    estimate.reduction =
-        PentadiagonalReduction::workspaceBytes(place, n, options.reductionBlockSize, kHalfBandwidth);
+    // As solve(): d (n), e and the shifted e (h lde each).
+    const Index h = halfBandwidthOf(options);
+    estimate.band = kDouble * static_cast<std::size_t>(n + 2 * h * Math::roundUp(n, 4));
+    estimate.reduction = PentadiagonalReduction::workspaceBytes(place, n, options.reductionBlockSize, h);
     if (options.pentaEigensolver == PentaEigensolver::BisectAndInvIter)
     {
-        estimate.pentaEigenproblem =
-            BisectAndInvIter::workspaceBytes(place, n, static_cast<int>(kHalfBandwidth), threads,
-                                             options.bisectAndInvIterRoundBytes);
+        estimate.pentaEigenproblem = BisectAndInvIter::workspaceBytes(place, n, static_cast<int>(h), threads,
+                                                                      options.bisectAndInvIterRoundBytes);
         estimate.inputDependent = true;
     }
     else
     {
         estimate.pentaEigenproblem = DivideAndConquer::workspaceBytes(place, n, threads);
     }
-    estimate.backTransformation =
-        BackTransformation::workspaceBytes(place, n, options.backTransformBlockSize, kHalfBandwidth);
+    estimate.backTransformation = BackTransformation::workspaceBytes(place, n, options.backTransformBlockSize, h);
     return estimate;
 }
 
@@ -235,42 +245,37 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
     const int scaleExponent = Scaling::scaleMatrix(*m_grid, n, a, lda);
     stageTimer.lap(m_timings.scaling);
 
-    // Reduction to pentadiagonal form (half-bandwidth kHalfBandwidth): diagonal d, subdiagonals in e (h parts of
-    // length lde, a multiple of 4 as in the reference: nme); the reflectors of Q stay in A.
+    // Reduction to the band of half-bandwidth h (pentadiagonal for h = 2): diagonal d, superdiagonals in e (h parts
+    // of length lde, a multiple of 4 as in the reference: nme); the reflectors of Q stay in A.
+    const Index h = halfBandwidth();
     const Index lde = Math::roundUp(n, 4);
     std::vector<double> d(static_cast<std::size_t>(n));
-    std::vector<double> e(static_cast<std::size_t>(kHalfBandwidth * lde));
+    std::vector<double> e(static_cast<std::size_t>(h * lde));
     {
-        PentadiagonalReduction reduction(*m_grid, n, m_options.reductionBlockSize, kHalfBandwidth,
-                                         m_options.logTimings);
+        PentadiagonalReduction reduction(*m_grid, n, m_options.reductionBlockSize, h, m_options.logTimings);
         reduction.reduce(a, lda, d.data(), e.data(), lde);
         m_timings.reductionParts = reduction.timings();
         if (m_options.logTimings)
         {
-            Log::info("reduction n = " + std::to_string(n) + ": dependent columns " +
-                          std::to_string(reduction.dependentColumns()),
+            Log::info("reduction n = " + std::to_string(n) + ", h = " + std::to_string(h) +
+                          ": dependent columns " + std::to_string(reduction.dependentColumns()),
                       comm);
         }
     }
     stageTimer.lap(m_timings.reduction);
 
-    // Subdiagonals as the divide-and-conquer expects them (e2 in eigen_sx):
-    // first part e[1 .. n-1], second part e[lde+2 .. lde+n-1], zero-padded.
-    // The index arithmetic reproduces the reference exactly, also for n <= 2.
-    // BI2 takes the same (Band with h = 2: n entries
-    // each, zero-padded).
-    std::vector<double> shifted(static_cast<std::size_t>(2 * lde));
-    for (Index i = 0; i < n - 1; ++i)
+    // The superdiagonals as the methods for T take them (e2 in eigen_sx): part k = T(i, i + k + 1) at i,
+    // e[k lde + k + 1 .. k lde + n - 1] moved to the front, zero-padded to n (for h = 2 the reference's
+    // arithmetic, also for n <= 2).
+    std::vector<double> shifted(static_cast<std::size_t>(h * lde));
+    for (Index k = 0; k < h; ++k)
     {
-        shifted[static_cast<std::size_t>(i)] = e[static_cast<std::size_t>(i + 1)];
+        for (Index i = 0; i < n; ++i)
+        {
+            shifted[static_cast<std::size_t>(k * lde + i)] =
+                i < n - k - 1 ? e[static_cast<std::size_t>(k * lde + i + k + 1)] : 0.0;
+        }
     }
-    shifted[static_cast<std::size_t>(n - 1)] = 0.0;
-    for (Index i = 0; i < n - 2; ++i)
-    {
-        shifted[static_cast<std::size_t>(lde + i)] = e[static_cast<std::size_t>(lde + i + 2)];
-    }
-    shifted[static_cast<std::size_t>(lde + n - 2)] = 0.0;
-    shifted[static_cast<std::size_t>(lde + n - 1)] = 0.0;
 
     if (bisectAndInvIter)
     {
@@ -278,10 +283,12 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
         BisectAndInvIter stage(*m_grid, n, m_options.logTimings, m_options.bisectAndInvIterRoundBytes);
         Band band;
         band.n = n;
-        band.h = static_cast<int>(kHalfBandwidth);
+        band.h = static_cast<int>(h);
         band.d = d.data();
-        band.o[0] = shifted.data();
-        band.o[1] = &shifted[static_cast<std::size_t>(lde)];
+        for (Index k = 0; k < h; ++k)
+        {
+            band.o[static_cast<std::size_t>(k)] = &shifted[static_cast<std::size_t>(k * lde)];
+        }
         stage.solve(band, w, z, ldz);
         m_timings.bisectAndInvIter = stage.timings();
         if (m_options.logTimings)
@@ -314,9 +321,8 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
 
     // Back-transformation: Z := Q Z, with the reflectors left in A and the
     // last part of e (normalised in place).
-    BackTransformation backTransformation(*m_grid, n, m_options.backTransformBlockSize, kHalfBandwidth,
-                                          m_options.logTimings);
-    backTransformation.apply(a, lda, &e[static_cast<std::size_t>((kHalfBandwidth - 1) * lde)], z, ldz);
+    BackTransformation backTransformation(*m_grid, n, m_options.backTransformBlockSize, h, m_options.logTimings);
+    backTransformation.apply(a, lda, &e[static_cast<std::size_t>((h - 1) * lde)], z, ldz);
     m_timings.backTransformationParts = backTransformation.timings();
     stageTimer.lap(m_timings.backTransformation);
 

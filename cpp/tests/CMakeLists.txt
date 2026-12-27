@@ -419,8 +419,10 @@ endfunction()
 
 eigenexa_add_failure_test(penta_solver_small_lda test_penta_solver 1 1 --small-lda
     "PentaSolver::solve: leading dimensions lda = [0-9]+, ldz = [0-9]+ must be at least")
-eigenexa_add_failure_test(penta_solver_odd_block_size test_penta_solver 2 2 --odd-block-size
-    "PentaSolver: the reduction block size must be even \\(47 given\\)")
+eigenexa_add_failure_test(penta_solver_half_bandwidth_bi2 test_penta_solver 2 2 --half-bandwidth-bi2
+    "PentaSolver: half-bandwidth 5 not supported by BI2")
+eigenexa_add_failure_test(penta_solver_half_bandwidth_dc test_penta_solver 2 2 --half-bandwidth-dc
+    "PentaSolver: half-bandwidth 4 with the divide-and-conquer, which takes 2 only")
 eigenexa_add_failure_test(penta_solver_threads test_penta_solver 2 2 --threads
     "PentaSolver: all processes must run the same number of OpenMP threads \\(between 1 and 2 found\\)")
 # Options::logTimings: the INFO line with the stage times (rank 0 only).

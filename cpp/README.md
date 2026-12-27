@@ -137,7 +137,8 @@ Frobenius norm of A), with a Makefile (section 4).
     `A`; at least `ldz * layout(n).colCapacity()` doubles. The solver also
     uses `z` as workspace: its padding holds intermediate values afterwards.
   - `n = 0` does nothing.
-- `Options`: `reductionBlockSize` (48, even), `backTransformBlockSize`
+- `Options`: `reductionBlockSize` (48; rounded up to a multiple of the
+  half-bandwidth), `backTransformBlockSize`
   (128), `gridOrder` (`ColumnMajor` or `RowMajor`, how ranks fill the
   grid), `pentaEigensolver` (`BisectAndInvIter`, the default, or
   `DivideAndConquer`: the method for the eigenproblem of the pentadiagonal
@@ -150,6 +151,11 @@ Frobenius norm of A), with a Makefile (section 4).
   clusters. The divide-and-conquer pays off only for spectra known to be
   highly degenerate (many equal eigenvalues), where BI2 is slower by a
   share that falls with n: 2.6 times at 20000, a few per cent at 500000),
+  `halfBandwidth` (0, the default: pentadiagonal, h = 2; the half-bandwidth
+  of the band the matrix is reduced to before the eigenproblem; BI2 takes
+  2, 3, 4, 6, 8, 12, 16, 24, 32, the divide-and-conquer 2 only, others
+  fail; a larger h makes the reduction faster where memory bandwidth
+  limits it and BI2 slower; `halfBandwidth()` returns the one used),
   `logTimings` (false; measures the times of the stages and their parts
   and prints them for every solve, with the statistics),
   `bisectAndInvIterRoundBytes` (256 MiB; BI2 only: about the memory of a

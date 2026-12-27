@@ -24,7 +24,16 @@
  *    (Options::pentaEigensolver; optimisation.md, route P): the residual and
  *    the orthogonality error below 1e-12, the eigenvalues ascending and
  *    within kEigenvalueTolerance of the divide-and-conquer's, relative to
- *    the largest |eigenvalue|.
+ *    the largest |eigenvalue|;
+ *  - BI2 on wider bands (Options::halfBandwidth, N6b4): every supported
+ *    h > 2, n = 1 .. 211, two grid orders and block sizes: the residual and
+ *    the orthogonality error below 1e-12, the eigenvalues ascending and
+ *    within kEigenvalueTolerance of the divide-and-conquer's (h = 2);
+ *    Options{}.halfBandwidth is 0 and means 2;
+ *  - the reduction block size rounded up to a multiple of h (D22 since
+ *    N6b4): 47 against 48 at h = 2 (D&C and BI2), 46 against 48 at h = 3,
+ *    33 against 48 at h = 16 (BI2): the same eigenvalues and eigenvectors,
+ *    bit for bit.
  *
  * --log-timings: one solve with Options::logTimings (CTest checks the INFO line);
  * --log-timings-bi2: the same with BI2 for T (CTest checks the
@@ -37,7 +46,9 @@
  * Other modes end the job through Log::fail; CTest checks the message:
  *   --nan                a NaN in the matrix;
  *   --small-lda          lda below layout(n).ld();
- *   --odd-block-size     an odd reduction block size (D22);
+ *   --half-bandwidth-bi2 a half-bandwidth BI2 does not support (5);
+ *   --half-bandwidth-dc  a half-bandwidth other than 2 with the
+ *                        divide-and-conquer (4);
  *   --threads            a different number of OpenMP threads per process
  *                        (2+ processes);
  *   --lp64-limit         n = 46400 on one process, beyond the D&C's LP64
@@ -48,6 +59,7 @@
  *
  * Returns 0 on every rank if all checks pass.
  */
+#include "BandKernels.hpp"
 #include "Checks.hpp"
 #include "EigenExa/PentaSolver.hpp"
 #include "LargeArray.hpp"
@@ -308,6 +320,85 @@ private:
         }
     }
 
+    /**
+     * BI2 on wider bands: for every supported h > 2, the cases' n, two grid
+     * orders and block sizes, against the divide-and-conquer's eigenvalues
+     * at h = 2 on the same matrix (checkBisectAndInvIter's checks).
+     */
+    static void solveHalfBandwidths()
+    {
+        std::vector<Index> heights;
+        []<int... Hs>(std::vector<Index> &list, std::integer_sequence<int, Hs...>) {
+            (list.push_back(Hs), ...);
+        }(heights, SupportedHalfBandwidths{});
+        std::erase(heights, Index{2});
+
+        Checks::check(PentaSolver::Options{}.halfBandwidth == 0, "the default Options::halfBandwidth is not 0");
+        {
+            const PentaSolver solver(MPI_COMM_WORLD);
+            Checks::check(solver.halfBandwidth() == 2, "the default half-bandwidth is not 2");
+        }
+        const Case cases[] = {
+            {GridOrder::ColumnMajor, 48, 128, 0, 1.0, false},
+            {GridOrder::RowMajor, 16, 64, 3, 1.0, false},
+        };
+        int solves = 0;
+        for (const Case &c : cases)
+        {
+            PentaSolver::Options options;
+            options.pentaEigensolver = PentaSolver::PentaEigensolver::DivideAndConquer;
+            options.gridOrder = c.order;
+            options.reductionBlockSize = c.reductionBlockSize;
+            options.backTransformBlockSize = c.backTransformBlockSize;
+            for (const Index n : {1, 2, 3, 5, 16, 47, 100, 211})
+            {
+                const std::uint64_t seed = 2000 + static_cast<std::uint64_t>(n);
+                double residual = 0.0, orthogonality = 0.0;
+                const Solution dc =
+                    solveWithPentaSolver(n, seed, options, c.extraLd, c.magnitude, residual, orthogonality);
+                for (const Index h : heights)
+                {
+                    PentaSolver::Options wide = options;
+                    wide.halfBandwidth = h;
+                    const std::string where = std::string("h = ") + std::to_string(h) + ", order " +
+                                              ProcessGrid::orderLetter(c.order) + ", blocks " +
+                                              std::to_string(c.reductionBlockSize) + "/" +
+                                              std::to_string(c.backTransformBlockSize) + ", n = " + std::to_string(n);
+                    if (m_rank == 0)
+                    {
+                        std::printf("%s: PentaSolver\n", where.c_str());
+                        std::fflush(stdout);
+                    }
+                    checkBisectAndInvIter(c, wide, n, seed, dc, where);
+                    ++solves;
+                }
+            }
+        }
+        if (m_rank == 0)
+        {
+            std::printf("%d solves with BI2 for h > 2 checked\n", solves);
+        }
+    }
+
+    /// The reduction block size rounded up to a multiple of h: @p given and @p rounded give the same bits.
+    static void checkBlockRounding(PentaSolver::PentaEigensolver method, Index h, Index given, Index rounded)
+    {
+        const Index n = 100;
+        const std::uint64_t seed = 77;
+        PentaSolver::Options options;
+        options.pentaEigensolver = method;
+        options.halfBandwidth = h;
+        double residual = 0.0, orthogonality = 0.0;
+        options.reductionBlockSize = given;
+        const Solution first = solveWithPentaSolver(n, seed, options, 0, 1.0, residual, orthogonality);
+        options.reductionBlockSize = rounded;
+        const Solution second = solveWithPentaSolver(n, seed, options, 0, 1.0, residual, orthogonality);
+        Checks::check(Checks::sameBits(first.w, second.w) && Checks::sameBits(first.z, second.z),
+                      std::string(method == PentaSolver::PentaEigensolver::DivideAndConquer ? "D&C" : "BI2") +
+                          ", h = " + std::to_string(h) + ": reduction block size " + std::to_string(given) +
+                          " does not give the results of " + std::to_string(rounded));
+    }
+
     /// Runs one of the modes that are expected to end in Log::fail.
     static void runFailureMode(const std::string &mode)
     {
@@ -328,10 +419,13 @@ private:
             std::printf("rank %d: mode %s did not fail\n", m_rank, mode.c_str());
             return;
         }
-        if (mode == "--odd-block-size")
+        if (mode == "--half-bandwidth-bi2" || mode == "--half-bandwidth-dc")
         {
             PentaSolver::Options options;
-            options.reductionBlockSize = 47;
+            const bool dc = mode == "--half-bandwidth-dc";
+            options.pentaEigensolver =
+                dc ? PentaSolver::PentaEigensolver::DivideAndConquer : PentaSolver::PentaEigensolver::BisectAndInvIter;
+            options.halfBandwidth = dc ? 4 : 5;
             PentaSolver solver(MPI_COMM_WORLD, options);
             std::printf("rank %d: mode %s did not fail\n", m_rank, mode.c_str());
             return;
@@ -461,6 +555,11 @@ public:
             checkLayout(solver, grid);
         }
         solveCases();
+        solveHalfBandwidths();
+        checkBlockRounding(PentaSolver::PentaEigensolver::DivideAndConquer, 2, 47, 48);
+        checkBlockRounding(PentaSolver::PentaEigensolver::BisectAndInvIter, 2, 47, 48);
+        checkBlockRounding(PentaSolver::PentaEigensolver::BisectAndInvIter, 3, 46, 48);
+        checkBlockRounding(PentaSolver::PentaEigensolver::BisectAndInvIter, 16, 33, 48);
 
         const int result = Checks::summarise("PentaSolver");
         MPI_Finalize();

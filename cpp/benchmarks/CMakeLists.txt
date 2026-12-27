@@ -137,7 +137,7 @@ foreach(eigensolver IN ITEMS dc bi2)
                      --dryrun --penta-eigensolver ${eigensolver} --n 575000 --processes 960 --threads 2)
     set_tests_properties(penta_dryrun.${eigensolver} PROPERTIES
         PROCESSORS 1 TIMEOUT 60
-        PASS_REGULAR_EXPRESSION "RESULT dryrun impl=penta penta_eigensolver=${eigensolver} n=575000 p=960 grid=30x32 threads=2 .*matrices_mib=5288.3 .*peak_mib=[0-9.]+ input_dependent=[01]")
+        PASS_REGULAR_EXPRESSION "RESULT dryrun impl=penta penta_eigensolver=${eigensolver} h=2 n=575000 p=960 grid=30x32 threads=2 .*matrices_mib=5288.3 .*peak_mib=[0-9.]+ input_dependent=[01]")
     add_test(NAME penta_dryrun.${eigensolver}.limit
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:benchmark_solver> ${MPIEXEC_POSTFLAGS}
