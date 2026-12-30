@@ -2779,6 +2779,38 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         pages (madvise; the granted huge pages reported). Sizes 10000,
         12500, 15000 (n = 20000, 25000, 30000 on 2 x 2). For Kon's run on
         Varuna with MKL.
+      - Varuna (Kon, 2026-12-30; i9-11900K, 8 cores, L2 512 KiB per core,
+        L3 16 MiB; transparent huge pages "always"; 4 processes of 2
+        threads, GFLOP/s of all processes):
+
+        | m     | 96x32 (lib) | one   | 256x64 | column | huge pages, 96x32 / 256x64 |
+        |-------|-------------|-------|--------|--------|----------------------------|
+        | 10000 | 218.1       | 229.9 | 270.9  | 178.8  | 219.2 / 272.3              |
+        | 12500 | 206.6       | 211.9 | 278.3  | 174.6  | 207.1 / 279.3              |
+        | 15000 | 172.6       | 174.6 | 227.4  | 159.0  | 171.1 / 219.2              |
+
+        The probe reproduces the cliff (12500 -> 15000: -16 % with the
+        library's blocks). Not the pages: huge pages (granted: 1250 to 2336
+        MiB) change nothing. *Decision* (Kon): the library sets no
+        requirements on page management. The tiles: 256 x 64 is 24 to 35 %
+        faster at every size (the same bits as 96 x 32 with MKL here); one
+        dgemm with k = 96 gains 1 to 5 % (and changes the bits); one block
+        per 32-column group is slower.
+      - The likely cause, from the traffic per element of A per panel: A
+        read and written, 16 bytes (the second dgemm finds the block in
+        the cache), and the block's rows of u_x and v_x, 2 x 96 x 48 values
+        per block of 96 x 32, 3 values = 24 bytes per element: the vectors
+        cost more than the matrix, and wider blocks reuse them across more
+        columns (256 x 64: 12 bytes; the gain fits roughly). At m = 15000
+        the four processes then need about 36 GB/s, Varuna's memory
+        bandwidth (the multiply's 33 to 39 GB/s), while at smaller sizes
+        part of the vectors comes from the L3: the cliff. The
+        back-transformation's tiles (128 x 48, k = 128) have the same
+        structure.
+      - The probe now sweeps tile shapes (`--variants 96x32,128x64,256x64,
+        256x128,256x256,512x128,512x256` by default, also `one`, `column`),
+        the speed-up over the first, the blocks per panel; pages `default`
+        (no advice, as the solver's arrays), `4k`, `huge`.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

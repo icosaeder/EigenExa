@@ -10,27 +10,33 @@
 // m_vx, m_uy, m_vy). One panel's update is A := A - u_x v_y^T - v_x u_y^T on
 // the whole triangle. All processes update at the same time, so that they
 // share the memory bus as in the solver; the time is the slowest process's.
-// The variants:
-//   lib     the library's updateTrailingMatrix: the triangle in groups of 32
-//           columns, each group's rows in blocks of 96, the blocks dealt to
-//           the threads round-robin; per block two dgemm with k = width
-//   one     the same blocks, one dgemm with k = 2 width on [u_x v_x] and
-//           [v_y u_y] (copied once per panel, the copy timed): the block read
-//           and written once instead of twice
-//   tile    blocks of 256 rows and 64 columns, two dgemm
+// The variants (--variants, a list):
+//   RxC     the triangle in groups of C columns, each group's rows in blocks
+//           of R, the blocks dealt to the threads round-robin; per block two
+//           dgemm with k = width. 96x32 is the library's updateTrailingMatrix
+//           (kTrailingRowBlock, kTrailingColumnBlock), the first variant the
+//           base of the "speed-up" column
+//   one     the library's blocks, one dgemm with k = 2 width on [u_x v_x]
+//           and [v_y u_y] (copied once per panel, the copy timed): the block
+//           read and written once instead of twice
 //   column  per group of 32 columns one block over all its rows, two dgemm
-// each with 4 KiB pages ("4k") and with transparent huge pages ("huge":
-// madvise(MADV_HUGEPAGE) on 2 MiB-aligned mappings; the report gives the
-// huge pages the kernel actually gave, AnonHugePages of /proc/self/smaps).
-// Reported per (m, pages, variant): seconds per panel, GFLOP/s of all
-// processes (4 width flops per element of the triangle per panel) and per
-// process, and, at the first size, the largest difference to "lib".
+// Pages (--pages, a list): "default" (no advice, as the solver's arrays),
+// "4k" (madvise(MADV_NOHUGEPAGE)), "huge" (madvise(MADV_HUGEPAGE) on 2
+// MiB-aligned mappings); the report gives the huge pages the process holds
+// (AnonHugePages of /proc/self/smaps, the smallest over the processes).
+// First run (Varuna, 2026-12-30): the pages made no difference, 256x64 tiles
+// were 24 to 35 % faster than 96x32 (optimisation.md, N6c4).
+// Reported per (m, pages, variant): the blocks per panel, seconds per panel,
+// GFLOP/s of all processes (4 width flops per element of the triangle per
+// panel) and per process, the speed-up over the first variant, and, at the
+// first size, the largest difference to the library's 96x32.
 //
 // Build (from this directory; BLAS with 32-bit integers, single-threaded
 // inside the OpenMP threads, as the library's calls):
 //   mpiicpx -std=c++20 -O3 -xHost -qopenmp -qmkl=sequential -o trailing_probe trailing_probe.cpp
 //   mpicxx -std=c++20 -O3 -march=native -fopenmp -o trailing_probe trailing_probe.cpp -lopenblas
-// Run (pinned as the solver; options: --sizes 10000,12500,15000 --width 48 --panels 8 --pages 4k,huge):
+// Run (pinned as the solver; options: --sizes 10000,12500,15000 --width 48 --panels 8 --pages default
+//  --variants 96x32,128x64,256x64,256x128,256x256,512x128,512x256):
 //   I_MPI_PIN_CELL=core KMP_AFFINITY=compact,0,1 OMP_NUM_THREADS=2 mpiexec -n 4 ./trailing_probe
 
 #include <mpi.h>
@@ -68,7 +74,8 @@ private:
     double *m_data = nullptr;
 
 public:
-    Mapping(Index count, bool huge)
+    /// @p advice: 0 none, 1 no huge pages, 2 huge pages.
+    Mapping(Index count, int advice)
     {
         const std::size_t bytes = static_cast<std::size_t>(count) * sizeof(double);
         m_bytes = bytes + kHuge;
@@ -81,7 +88,10 @@ public:
         const auto address = reinterpret_cast<std::uintptr_t>(m_base);
         const std::uintptr_t aligned = (address + kHuge - 1) / kHuge * kHuge;
         m_data = reinterpret_cast<double *>(aligned);
-        madvise(m_data, bytes, huge ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+        if (advice != 0)
+        {
+            madvise(m_data, bytes, advice == 2 ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+        }
         std::memset(m_data, 0, bytes);
     }
     ~Mapping() { munmap(m_base, m_bytes); }
@@ -227,7 +237,8 @@ int run(int argc, char **argv)
     std::vector<Index> sizes = {10000, 12500, 15000};
     Index width = 48;
     int panels = 8;
-    std::vector<std::string> pageModes = {"4k", "huge"};
+    std::vector<std::string> pageModes = {"default"};
+    std::vector<std::string> variants = {"96x32", "128x64", "256x64", "256x128", "256x256", "512x128", "512x256"};
     for (int i = 1; i + 1 < argc; i += 2)
     {
         const std::string option = argv[i];
@@ -248,14 +259,17 @@ int run(int argc, char **argv)
         {
             pageModes = parseWords(value);
         }
+        else if (option == "--variants")
+        {
+            variants = parseWords(value);
+        }
     }
-    const std::vector<std::string> variants = {"lib", "one", "tile", "column"};
     if (rank == 0)
     {
         std::printf("trailing_probe: %d processes of %d threads, width %lld, %d panels per variant\n", processes,
                     omp_get_max_threads(), static_cast<long long>(width), panels);
-        std::printf("%7s %6s %5s %-7s %12s %14s %12s %12s %12s\n", "m", "ld", "pages", "variant", "s/panel",
-                    "GFLOP/s (all)", "per process", "huge MiB", "max diff");
+        std::printf("%7s %6s %-7s %-8s %8s %10s %14s %12s %9s %10s %10s\n", "m", "ld", "pages", "variant", "blocks",
+                    "s/panel", "GFLOP/s (all)", "per process", "speed-up", "huge MiB", "max diff");
     }
 
     bool firstSize = true;
@@ -267,10 +281,10 @@ int run(int argc, char **argv)
         const double flops = 4.0 * static_cast<double>(width) * elements;
         for (const std::string &pages : pageModes)
         {
-            const bool huge = pages == "huge";
-            Mapping matrix(ld * m, huge);
-            Mapping vectors(4 * ldv * width, huge);
-            Mapping joined(4 * ldv * width, huge);
+            const int advice = pages == "huge" ? 2 : pages == "4k" ? 1 : 0;
+            Mapping matrix(ld * m, advice);
+            Mapping vectors(4 * ldv * width, advice);
+            Mapping joined(4 * ldv * width, advice);
             double *a = matrix.data();
             double *v = vectors.data();
             // Deterministic contents: the triangle and the vectors (small, so that the panels do not grow A).
@@ -305,11 +319,23 @@ int run(int argc, char **argv)
                 update("lib", blocksOf(m, 32, 96), reference.data(), ld, x);
             }
 
+            double baseSeconds = 0.0;
             for (const std::string &variant : variants)
             {
-                const std::vector<Block> blocks = variant == "tile"     ? blocksOf(m, 64, 256)
-                                                  : variant == "column" ? blocksOf(m, 32, 0)
-                                                                        : blocksOf(m, 32, 96);
+                // RxC tiles, or the library's blocks for "one", whole groups of 32 columns for "column".
+                Index tileRows = 96;
+                Index tileColumns = 32;
+                const std::size_t times = variant.find('x');
+                if (times != std::string::npos)
+                {
+                    tileRows = std::atoll(variant.substr(0, times).c_str());
+                    tileColumns = std::atoll(variant.substr(times + 1).c_str());
+                }
+                else if (variant == "column")
+                {
+                    tileRows = 0;
+                }
+                const std::vector<Block> blocks = blocksOf(m, tileColumns, tileRows);
                 double difference = -1.0;
                 if (firstSize)
                 {
@@ -337,6 +363,10 @@ int run(int argc, char **argv)
                 MPI_Allreduce(MPI_IN_PLACE, &seconds, 1, MPI_DOUBLE, MPI_MAX, MPI_COMM_WORLD);
                 Index hugeKiB = hugePagesKiB();
                 MPI_Allreduce(MPI_IN_PLACE, &hugeKiB, 1, MPI_INT64_T, MPI_MIN, MPI_COMM_WORLD);
+                if (baseSeconds == 0.0)
+                {
+                    baseSeconds = seconds;
+                }
                 if (rank == 0)
                 {
                     const double total = flops * processes / seconds / 1e9;
@@ -345,9 +375,10 @@ int run(int argc, char **argv)
                     {
                         std::snprintf(diff, sizeof(diff), "%.1e", difference);
                     }
-                    std::printf("%7lld %6lld %5s %-7s %12.4f %14.1f %12.1f %12.1f %12s\n", static_cast<long long>(m),
-                                static_cast<long long>(ld), pages.c_str(), variant.c_str(), seconds, total,
-                                total / processes, static_cast<double>(hugeKiB) / 1024.0, diff);
+                    std::printf("%7lld %6lld %-7s %-8s %8zu %10.4f %14.1f %12.1f %9.2f %10.1f %10s\n",
+                                static_cast<long long>(m), static_cast<long long>(ld), pages.c_str(), variant.c_str(),
+                                blocks.size(), seconds, total, total / processes, baseSeconds / seconds,
+                                static_cast<double>(hugeKiB) / 1024.0, diff);
                     std::fflush(stdout);
                 }
             }
