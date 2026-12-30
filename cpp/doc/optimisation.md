@@ -2707,7 +2707,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         took 11541 s, 11 times the solve: a candidate for later, since
         large checked runs cost hours.
       - *Reviewed (Kon): OK.*
-    - **N6c3** *(done; for Kon's review)*: the automatic h.
+    - **N6c3** *(done)*: the automatic h.
       - Decided (Kon, 2026-12-29): `Options::halfBandwidth` = 0 chooses by
         n alone, nothing measured at run time (the same input always gets
         the same h, and the same bits): BI2 h = 2 below n = 20000
@@ -2740,6 +2740,45 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         sandbox), and beside other tests it went over 300 s.
       - The CTests of the solver, the dry runs, the benchmarks and the
         memory estimate pass (34, run together after the timeout's change).
+      - *Reviewed (Kon): OK (the table as a constexpr std::array rather
+        than a std::vector: its static_asserts), all tests pass. Committed.*
+    - Decided (Kon, 2026-12-30), left out for now: the multiply kernel
+      with four vectors per pass (h = 16 is not needed at the sizes of
+      interest; it may pay for an ultimate n = 1000000), and a faster
+      accuracy check (rarely repeated; the sampled check covers the
+      routine runs).
+    - **N6c4** *(in progress)*: why the trailing update and the
+      back-transformation lose their BLAS rate with n (Kon: the high
+      priority; at n = 575000 h = 8 the projection gives them about 58 %
+      of the solve, BI2 about 8 %).
+      - Not the memory: Varuna has 128 GiB in one NUMA node (the four
+        processes peak at 14.8 GB at n = 30000).
+      - `benchmark_band_reduction --h 8` (Kon, 2026-12-30): the trailing
+        update 22.5, 47.7, 111.3 s at n = 20000, 25000, 30000 ((2/3) n^3 /
+        time: 237, 218, 162 GFLOP/s): 2.33 times from 25000 to 30000 where
+        n^3 gives 1.73, a cliff; the multiply 33.2 to 33.6 GB/s at all
+        three.
+      - Both are many small dgemm on tiles of a large matrix: the trailing
+        update per panel the local triangle in groups of 32 columns, each
+        group's rows in blocks of 96, two dgemm per block with k = 48 (about
+        46 million calls of 96 x 32 x 48 per process at n = 30000); the
+        back-transformation's update tiles of 128 x 48 of Z, k = its block
+        (128). Each tile's columns lie on different 4 KiB pages (stride ld:
+        120 KB at n = 30000); the page tables of a 1.8 GB local matrix are
+        3.6 MB per process, 14 MB for four, beyond the caches: a candidate
+        for a cost that grows with the footprint. The matrices are
+        allocated without huge-page advice (std::vector, malloc).
+      - The mf sweep at n = 20000 (N6b3c) hardly changed the trailing
+        update (22.8 s at 48 to 21.5 at 192), so there it is not bound by
+        the matrix's traffic (which falls as 1 / mf).
+      - `prototype/bench/trailing_probe.cpp`: the trailing update's calls
+        alone on a local triangle of size m (all processes at once), in
+        variants: the library's blocks (96 x 32, two dgemm), one dgemm
+        with k = 2 width on [u_x v_x] [v_y u_y], tiles of 256 x 64, one
+        block per 32-column group; each with 4 KiB pages and with huge
+        pages (madvise; the granted huge pages reported). Sizes 10000,
+        12500, 15000 (n = 20000, 25000, 30000 on 2 x 2). For Kon's run on
+        Varuna with MKL.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
