@@ -2621,7 +2621,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         model of n (and the grid), calibrated on those measurements.
       - Later: BI2's count per h (2.2 to 2.6 times per doubling), and the
         multiply kernel with four vectors per pass if h >= 16 pays.
-    - **N6c1** *(done; for Kon's review)*: the extra double-double steps.
+    - **N6c1** *(done)*: the extra double-double steps.
       - Sandbox (n = 3000): 1.0 steps per vector up to h = 16 at n <= 3000,
         2.9 at h = 24; on Varuna 3.7 at h = 16, n = 20000. A trace of every
         vector's residual per step (a scratch build, one process): not the
@@ -2665,6 +2665,81 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         vectors (both counted before, but not shown). The digests (n =
         1500 np 1 and 4, 1200 degenerate and cluster_1e-14, 900 double) as
         before: at h = 2 no vector of them stops earlier.
+      - *Reviewed (Kon): OK, all tests pass on both platforms. Committed.*
+    - **N6c2** *(done)*: the
+      extrapolation on Varuna (Kon, 2026-12-27/28; `benchmark_solver
+      --log-timings`, 4 processes of 2 threads, 2 x 2, pinned; one solve
+      each, with N6c1). 1.0 double-double steps per vector and none above
+      the target for every h and n.
+
+        | n     | h  | total   | reduction (multiply, trailing) | BI2: bisection + vectors | back-transf. |
+        |-------|----|---------|--------------------------------|--------------------------|--------------|
+        | 20000 | 2  | 272.7 s | 165.0 s (136.1, 22.6)          | 57.1 s: 34.3 + 21.6      | 50.6 s       |
+        | 20000 | 4  | 265.0 s | 98.5 s (71.6, 22.4)            | 115.7 s: 74.7 + 40.1     | 50.7 s       |
+        | 20000 | 8  | 391.3 s | 66.2 s (39.3, 22.6)            | 274.0 s: 191.3 + 81.7    | 51.0 s       |
+        | 20000 | 16 | 765.6 s | 54.4 s (26.9, 22.7)            | 660.6 s: 467.5 + 190.2   | 50.6 s       |
+        | 30000 | 2  | 920.6 s | 584.2 s (456.6, 111.9)         | 126.3 s: 75.5 + 49.1     | 209.9 s      |
+        | 30000 | 4  | 828.9 s | 360.8 s (238.8, 110.5)         | 263.0 s: 169.8 + 91.4    | 205.0 s      |
+        | 30000 | 8  | 1065.2 s | 256.7 s (135.8, 110.4)        | 607.1 s: 420.5 + 184.9   | 201.3 s      |
+        | 30000 | 16 | 1908.5 s | 234.3 s (111.3, 111.2)        | 1472.9 s: 1039.8 + 431.0 | 201.1 s      |
+
+      - N6c1 at scale: h = 16, n = 20000, the vectors 601 -> 190 s, the
+        solve 1204 -> 766 s.
+      - The model holds where the choice of h is decided: BI2 grows as
+        n^2 (2.21 to 2.27 times from 20000 to 30000, n^2 2.25), the
+        multiply as n^3 up to h = 8 (bound by the memory). The differences
+        between consecutive h (the multiply and the panel part against
+        BI2) at n = 20000, scaled to 30000: h 2 -> 4 saves 222 s
+        (measured 222), costs 132 s in BI2 (137); 4 -> 8 saves 111 (104),
+        costs 356 (344); 8 -> 16 saves 40 (24: the multiply at h = 16 is
+        bound by its arithmetic), costs 870 (866). The break-even sizes:
+        h 2 -> 4 at n about 18000, 4 -> 8 about 97000, 8 -> 16 about 650000
+        or more. On Varuna (this grid) h = 2 below about 18000, 4 up to
+        about 100000, 8 beyond (the target 575000 included); h = 16 pays at
+        no size of interest unless the multiply's kernel improves.
+      - Independent of h, so not for the choice: from 20000 to 30000 the
+        trailing update grew 4.9 times (n^3 3.4; its BLAS rate 235 -> 160
+        GFLOP/s), the back-transformation 4.1 times (316 -> 257 GFLOP/s); a
+        candidate for later.
+      - `--check` at n = 30000 (Kon, 2026-12-29): h = 8 residual 6.529e-15,
+        orthogonality 1.082e-17 (the solve 1069.0 s); h = 2 6.519e-15,
+        1.083e-17 (922.8 s): h = 8 as accurate as h = 2. The check itself
+        took 11541 s, 11 times the solve: a candidate for later, since
+        large checked runs cost hours.
+      - *Reviewed (Kon): OK.*
+    - **N6c3** *(done; for Kon's review)*: the automatic h.
+      - Decided (Kon, 2026-12-29): `Options::halfBandwidth` = 0 chooses by
+        n alone, nothing measured at run time (the same input always gets
+        the same h, and the same bits): BI2 h = 2 below n = 20000
+        (Varuna's break-even about 18000, under 1 % apart between), 4 below
+        100000 (break-even about 97000), 8 from there on; the D&C 2. The
+        steps are a table (Kon's review): `PentaSolver::HalfBandwidthRange`
+        {n, h}, h from n on, and `PentaSolver::kAutomaticHalfBandwidth`, a
+        constexpr std::array of them, {0, 2}, {20000, 4}, {100000, 8}; the
+        h of the last step with n at most the size. Changing or adding
+        steps changes no other code; static_asserts in PentaSolver.cpp
+        check the table (the first step at 0, ascending n, every h one BI2
+        supports). The grid does not enter (both sides of the
+        trade shrink alike with the processes; no data to calibrate a
+        shared node's bandwidth). Calibrated on Varuna, documented as such;
+        other machines set h explicitly.
+      - `PentaSolver::halfBandwidthFor(options, n)` (public, static) and
+        `halfBandwidth(n)` (N6b4's `halfBandwidth()`, unreleased) give the h
+        used; the memory estimate, `solve()` and `benchmark_solver`'s
+        summary use it, so they agree. The construction checks an explicit
+        h only (the automatic one is supported by construction).
+      - Behaviour for default users: at n >= 20000 a different T, so the
+        results differ in the last bits; equally accurate (N6c2's checks).
+        The digests (n <= 1500) as before. The dry-run CTest at n = 575000:
+        BI2 h = 8 (its band_mib accordingly), the D&C 2.
+      - Tests: `test_penta_solver` checks the automatic h at the
+        thresholds (n = 1, 19999, 20000, 99999, 100000, 575000: 2, 2, 4, 4,
+        8, 8), the D&C's 2 at 575000, an explicit h kept; README.
+      - `memory_estimate`'s CTests: TIMEOUT 300 -> 900 s. Since N6b4 BI2 at
+        h = 32 on one process takes most of the test (141 s alone in the
+        sandbox), and beside other tests it went over 300 s.
+      - The CTests of the solver, the dry runs, the benchmarks and the
+        memory estimate pass (34, run together after the timeout's change).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

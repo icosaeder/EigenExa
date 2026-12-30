@@ -27,6 +27,36 @@
 namespace EigenExa
 {
 
+// BI2's automatic half-bandwidth (N6c3): the steps of the table in ascending n from n = 0, each h one BI2 supports.
+static_assert(PentaSolver::kAutomaticHalfBandwidth.front().n == 0,
+              "PentaSolver::kAutomaticHalfBandwidth: the first step must be at n = 0");
+static_assert(
+    []
+    {
+        for (std::size_t step = 1, steps = PentaSolver::kAutomaticHalfBandwidth.size(); step < steps; ++step)
+        {
+            if (PentaSolver::kAutomaticHalfBandwidth[step].n <= PentaSolver::kAutomaticHalfBandwidth[step - 1].n)
+            {
+                return false;
+            }
+        }
+        return true;
+    }(),
+    "PentaSolver::kAutomaticHalfBandwidth: the steps must be in ascending n");
+static_assert(
+    []
+    {
+        for (const PentaSolver::HalfBandwidthRange &range : PentaSolver::kAutomaticHalfBandwidth)
+        {
+            if (!BandDispatch::isSupported(static_cast<int>(range.h)))
+            {
+                return false;
+            }
+        }
+        return true;
+    }(),
+    "PentaSolver::kAutomaticHalfBandwidth: every h must be one BI2 supports");
+
 PentaSolver::PentaSolver(MPI_Comm comm) :
     PentaSolver(comm, Options{})
 {
@@ -48,8 +78,10 @@ PentaSolver::PentaSolver(MPI_Comm comm, const Options &options) :
     // The half-bandwidth: one the method supports (BI2's kernels; the D&C is written for pentadiagonal T).
     // The reduction block size needs no check: the reduction rounds it up to a multiple of h (D22 since N6b4;
     // with an odd one the reference computed wrong eigenpairs).
-    const Index h = halfBandwidth();
-    if (m_options.pentaEigensolver == PentaEigensolver::BisectAndInvIter)
+    // (0, the automatic choice, gives supported values: kAutomaticHalfBandwidth's for BI2, checked at compile
+    // time above, 2 for the D&C.)
+    const Index h = m_options.halfBandwidth;
+    if (m_options.pentaEigensolver == PentaEigensolver::BisectAndInvIter && h != 0)
     {
         if (h > kMaxHalfBandwidth || !BandDispatch::isSupported(static_cast<int>(h)))
         {
@@ -58,7 +90,8 @@ PentaSolver::PentaSolver(MPI_Comm comm, const Options &options) :
                       solverComm, 1);
         }
     }
-    else if (m_options.halfBandwidth != 0 && m_options.halfBandwidth != kDefaultHalfBandwidth)
+    else if (m_options.pentaEigensolver != PentaEigensolver::BisectAndInvIter && h != 0 &&
+             h != kDefaultHalfBandwidth)
     {
         Log::fail("PentaSolver: half-bandwidth " + std::to_string(m_options.halfBandwidth) +
                       " with the divide-and-conquer, which takes 2 only (or 0 for the default)",
@@ -100,7 +133,7 @@ PentaSolver::MemoryEstimate PentaSolver::memoryEstimateAt(Index n, const GridPla
     estimate.matrices = 2 * kDouble * static_cast<std::size_t>(local.localSize());
     estimate.eigenvalues = kDouble * static_cast<std::size_t>(n);
     // As solve(): d (n), e and the shifted e (h lde each).
-    const Index h = halfBandwidthOf(options);
+    const Index h = halfBandwidthFor(options, n);
     estimate.band = kDouble * static_cast<std::size_t>(n + 2 * h * Math::roundUp(n, 4));
     estimate.reduction = PentadiagonalReduction::workspaceBytes(place, n, options.reductionBlockSize, h);
     if (options.pentaEigensolver == PentaEigensolver::BisectAndInvIter)
@@ -247,7 +280,7 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
 
     // Reduction to the band of half-bandwidth h (pentadiagonal for h = 2): diagonal d, superdiagonals in e (h parts
     // of length lde, a multiple of 4 as in the reference: nme); the reflectors of Q stay in A.
-    const Index h = halfBandwidth();
+    const Index h = halfBandwidth(n);
     const Index lde = Math::roundUp(n, 4);
     std::vector<double> d(static_cast<std::size_t>(n));
     std::vector<double> e(static_cast<std::size_t>(h * lde));

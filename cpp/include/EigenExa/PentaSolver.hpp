@@ -39,6 +39,7 @@
 
 #include <mpi.h>
 
+#include <array>
 #include <cstddef>
 #include <memory>
 
@@ -83,10 +84,13 @@ public:
         PentaEigensolver pentaEigensolver = PentaEigensolver::BisectAndInvIter;  ///< The method for T.
         /**
          * Half-bandwidth h of the band T the matrix is reduced to (N6b4): 0 (the default) the method's own
-         * choice, kDefaultHalfBandwidth (pentadiagonal) for now; else BI2 takes h = 2, 3, 4, 6, 8, 12, 16,
-         * 24, 32, the divide-and-conquer 2 only (it is written for pentadiagonal T). Another value fails.
-         * A larger h makes the reduction faster (it reads the matrix once per h columns) and BI2 slower
-         * (its work per eigenvalue grows about as h^2).
+         * choice by n (halfBandwidthFor(): BI2 by the table kAutomaticHalfBandwidth, the divide-and-conquer
+         * 2); else BI2 takes h = 2, 3, 4, 6, 8, 12, 16, 24, 32, the divide-and-conquer 2 only (it is written
+         * for pentadiagonal T).
+         * Another value fails. A larger h makes the reduction faster (it reads the matrix once per h
+         * columns, a time growing as n^3) and BI2 slower (its work per eigenvalue grows about as h^2, a
+         * time growing as n^2): the larger n, the larger the best h. The results' accuracy is the same for
+         * every h.
          */
         Index halfBandwidth = 0;
         /// Measure the times of the stages and their parts (lastTimings(); otherwise they are all 0) and,
@@ -235,11 +239,6 @@ public:
     };
 
 private:
-    /// The half-bandwidth of T for @p options: Options::halfBandwidth, or kDefaultHalfBandwidth for 0.
-    static Index halfBandwidthOf(const Options &options)
-    {
-        return options.halfBandwidth != 0 ? options.halfBandwidth : kDefaultHalfBandwidth;
-    }
 
     Options m_options;
     std::unique_ptr<ProcessGrid> m_grid;
@@ -285,11 +284,64 @@ public:
     /// The options given at construction.
     const Options &options() const { return m_options; }
 
-    /// The half-bandwidth of T this solver reduces to: Options::halfBandwidth, or the method's default for 0.
-    Index halfBandwidth() const { return halfBandwidthOf(m_options); }
+    /// The half-bandwidth of T this solver reduces an n x n matrix to (halfBandwidthFor()).
+    Index halfBandwidth(Index n) const { return halfBandwidthFor(m_options, n); }
 
-    /// The half-bandwidth for 0 in Options::halfBandwidth (both methods): pentadiagonal.
+    /// One step of BI2's automatic half-bandwidth: h applies from the matrix size n on (to the next step's n).
+    struct HalfBandwidthRange
+    {
+        /// The matrix size from which this half-bandwidth applies.
+        Index n = 0;
+
+        /// The half-bandwidth to apply.
+        Index h = 0;
+    };
+
+    /// Pentadiagonal: the divide-and-conquer's half-bandwidth.
     static constexpr Index kDefaultHalfBandwidth = 2;
+
+    /**
+     * BI2's automatic half-bandwidth as a step function of n (N6c3): the h of the last step whose n is at most
+     * the matrix size. The steps in ascending n, the first at n = 0; every h one BI2 supports (both checked at
+     * compile time in PentaSolver.cpp). Calibrated on Varuna (optimisation.md, N6c2: 4 processes of 2 threads):
+     * the reduction's saving from a larger h grows as n^3, BI2's extra cost as n^2; there h 2 -> 4 breaks even
+     * at n about 18000, 4 -> 8 at about 97000. On other machines the steps move with the ratio of memory
+     * bandwidth to arithmetic speed; Options::halfBandwidth sets h explicitly.
+     */
+    static constexpr std::array kAutomaticHalfBandwidth{
+        HalfBandwidthRange{0, 2},
+        HalfBandwidthRange{20000, 4},
+        HalfBandwidthRange{100000, 8},
+    };
+
+    /**
+     * @brief The half-bandwidth of T for @p options and size @p n:
+     *        Options::halfBandwidth if not 0, else the method's choice: the
+     *        divide-and-conquer kDefaultHalfBandwidth; BI2 by n from the
+     *        table kAutomaticHalfBandwidth (N6c3). A function of n alone, so
+     *        that the same input always gets the same h (and the same bits):
+     *        nothing is measured at run time.
+     */
+    static Index halfBandwidthFor(const Options &options, Index n)
+    {
+        if (options.halfBandwidth != 0)
+        {
+            return options.halfBandwidth;
+        }
+        if (options.pentaEigensolver != PentaEigensolver::BisectAndInvIter)
+        {
+            return kDefaultHalfBandwidth;
+        }
+        Index h = kAutomaticHalfBandwidth.front().h;
+        for (const HalfBandwidthRange &range : kAutomaticHalfBandwidth)
+        {
+            if (n >= range.n)
+            {
+                h = range.h;
+            }
+        }
+        return h;
+    }
 
     /// Stage times of the last solve() on this process (all zero before the first, and without logTimings).
     const Timings &lastTimings() const { return m_timings; }

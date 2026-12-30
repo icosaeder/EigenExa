@@ -131,13 +131,19 @@ endforeach()
 # allocated (optimisation.md, S13a2); without a limit, and with one the
 # estimate exceeds (fits=0; the exit code is then 1).
 foreach(eigensolver IN ITEMS dc bi2)
+    # The automatic half-bandwidth at n = 575000 (N6c3): BI2 8, the D&C 2.
+    if(eigensolver STREQUAL "bi2")
+        set(_h 8)
+    else()
+        set(_h 2)
+    endif()
     add_test(NAME penta_dryrun.${eigensolver}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:benchmark_solver> ${MPIEXEC_POSTFLAGS}
                      --dryrun --penta-eigensolver ${eigensolver} --n 575000 --processes 960 --threads 2)
     set_tests_properties(penta_dryrun.${eigensolver} PROPERTIES
         PROCESSORS 1 TIMEOUT 60
-        PASS_REGULAR_EXPRESSION "RESULT dryrun impl=penta penta_eigensolver=${eigensolver} h=2 n=575000 p=960 grid=30x32 threads=2 .*matrices_mib=5288.3 .*peak_mib=[0-9.]+ input_dependent=[01]")
+        PASS_REGULAR_EXPRESSION "RESULT dryrun impl=penta penta_eigensolver=${eigensolver} h=${_h} n=575000 p=960 grid=30x32 threads=2 .*matrices_mib=5288.3 .*peak_mib=[0-9.]+ input_dependent=[01]")
     add_test(NAME penta_dryrun.${eigensolver}.limit
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
                      $<TARGET_FILE:benchmark_solver> ${MPIEXEC_POSTFLAGS}

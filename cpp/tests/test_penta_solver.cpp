@@ -29,7 +29,8 @@
  *    h > 2, n = 1 .. 211, two grid orders and block sizes: the residual and
  *    the orthogonality error below 1e-12, the eigenvalues ascending and
  *    within kEigenvalueTolerance of the divide-and-conquer's (h = 2);
- *    Options{}.halfBandwidth is 0 and means 2;
+ *    Options{}.halfBandwidth is 0, the automatic choice (N6c3): BI2 2, 4, 8
+ *    at the thresholds' sizes, the divide-and-conquer 2, an explicit h kept;
  *  - the reduction block size rounded up to a multiple of h (D22 since
  *    N6b4): 47 against 48 at h = 2 (D&C and BI2), 46 against 48 at h = 3,
  *    33 against 48 at h = 16 (BI2): the same eigenvalues and eigenvectors,
@@ -81,6 +82,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace EigenExa::Testing
@@ -335,8 +337,37 @@ private:
 
         Checks::check(PentaSolver::Options{}.halfBandwidth == 0, "the default Options::halfBandwidth is not 0");
         {
+            // The automatic choice (N6c3): BI2 by n from the table, at each step and just below it, and the
+            // current steps' values; the D&C 2; an explicit h as it is.
             const PentaSolver solver(MPI_COMM_WORLD);
-            Checks::check(solver.halfBandwidth() == 2, "the default half-bandwidth is not 2");
+            const auto &steps = PentaSolver::kAutomaticHalfBandwidth;
+            for (std::size_t step = 0, count = steps.size(); step < count; ++step)
+            {
+                const Index n = std::max<Index>(steps[step].n, 1);
+                Checks::check(solver.halfBandwidth(n) == steps[step].h,
+                              "the automatic half-bandwidth at the step n = " + std::to_string(n) + " is not " +
+                                  std::to_string(steps[step].h));
+                if (step > 0)
+                {
+                    Checks::check(solver.halfBandwidth(n - 1) == steps[step - 1].h,
+                                  "the automatic half-bandwidth below the step n = " + std::to_string(n) +
+                                      " is not " + std::to_string(steps[step - 1].h));
+                }
+            }
+            const std::pair<Index, Index> expected[] = {{1, 2},     {19999, 2},  {20000, 4},
+                                                        {99999, 4}, {100000, 8}, {575000, 8}};
+            for (const auto &[n, h] : expected)
+            {
+                Checks::check(solver.halfBandwidth(n) == h, "the automatic half-bandwidth for n = " +
+                                                                std::to_string(n) + " is not " + std::to_string(h));
+            }
+            PentaSolver::Options options;
+            options.pentaEigensolver = PentaSolver::PentaEigensolver::DivideAndConquer;
+            Checks::check(PentaSolver::halfBandwidthFor(options, 575000) == 2,
+                          "the divide-and-conquer's automatic half-bandwidth is not 2");
+            options.pentaEigensolver = PentaSolver::PentaEigensolver::BisectAndInvIter;
+            options.halfBandwidth = 16;
+            Checks::check(PentaSolver::halfBandwidthFor(options, 100) == 16, "an explicit half-bandwidth changed");
         }
         const Case cases[] = {
             {GridOrder::ColumnMajor, 48, 128, 0, 1.0, false},

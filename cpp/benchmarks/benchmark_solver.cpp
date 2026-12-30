@@ -22,9 +22,10 @@
  *                    (the reference has only its D&C)
  *   --half-bandwidth PentaSolver's Options::halfBandwidth (N6b4): the band T the
  *                    matrix is reduced to; bi2 2, 3, 4, 6, 8, 12, 16, 24, 32, dc 2
- *                    only; default 0, the library's default (2); the summary's
- *                    h is the one used (2 with --impl reference, which has
- *                    only 2)
+ *                    only; default 0, the library's choice by n (bi2: 2 below
+ *                    20000, 4 below 100000, 8 beyond; dc 2); the summary's h
+ *                    is the one used (2 with --impl reference, which has only
+ *                    2)
  *   --bi2-round-mib  BI2: Options::bisectAndInvIterRoundBytes in MiB (default
  *                    256; Q43): smaller makes its exchange take more rounds
  *                    from smaller n on, to measure their cost
@@ -403,10 +404,14 @@ private:
         return o;
     }
 
-    /// The half-bandwidth of the run: --half-bandwidth, or the library's default for 0 (the reference's is 2).
+    /// The half-bandwidth of the run: --half-bandwidth, or the library's choice by n for 0 (the reference's is 2).
     static int usedHalfBandwidth(const Options &o)
     {
-        return o.halfBandwidth != 0 ? o.halfBandwidth : static_cast<int>(PentaSolver::kDefaultHalfBandwidth);
+        if (o.impl == "reference")
+        {
+            return static_cast<int>(PentaSolver::kDefaultHalfBandwidth);
+        }
+        return static_cast<int>(PentaSolver::halfBandwidthFor(pentaOptions(o), o.n));
     }
 
     /// PentaSolver's options from the command line's.

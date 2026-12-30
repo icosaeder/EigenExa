@@ -151,11 +151,14 @@ Frobenius norm of A), with a Makefile (section 4).
   clusters. The divide-and-conquer pays off only for spectra known to be
   highly degenerate (many equal eigenvalues), where BI2 is slower by a
   share that falls with n: 2.6 times at 20000, a few per cent at 500000),
-  `halfBandwidth` (0, the default: pentadiagonal, h = 2; the half-bandwidth
-  of the band the matrix is reduced to before the eigenproblem; BI2 takes
-  2, 3, 4, 6, 8, 12, 16, 24, 32, the divide-and-conquer 2 only, others
-  fail; a larger h makes the reduction faster where memory bandwidth
-  limits it and BI2 slower; `halfBandwidth()` returns the one used),
+  `halfBandwidth` (the half-bandwidth h of the band the matrix is reduced
+  to before the eigenproblem; 0, the default, chooses by n: BI2 h = 2 below
+  n = 20000, 4 below 100000, 8 beyond, the divide-and-conquer 2; else BI2
+  takes 2, 3, 4, 6, 8, 12, 16, 24, 32, the divide-and-conquer 2 only,
+  others fail; a larger h makes the reduction faster where memory bandwidth
+  limits it and BI2 slower, the results equally accurate; the thresholds
+  are calibrated on one machine, see optimisation.md N6c2;
+  `halfBandwidth(n)` returns the one used),
   `logTimings` (false; measures the times of the stages and their parts
   and prints them for every solve, with the statistics),
   `bisectAndInvIterRoundBytes` (256 MiB; BI2 only: about the memory of a

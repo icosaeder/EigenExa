@@ -392,12 +392,16 @@ endforeach()
 add_executable(test_memory_estimate test_memory_estimate.cpp)
 target_link_libraries(test_memory_estimate PRIVATE eigenexa_test_support)
 eigenexa_add_mpi_test(memory_estimate test_memory_estimate)
+# BI2 at h = 32 on one process (N6b4) takes most of it: 141 s alone in the sandbox, over 300 s beside other tests.
+foreach(np IN LISTS EIGENEXA_TEST_NPROCS)
+    set_tests_properties(memory_estimate.np${np} PROPERTIES TIMEOUT 900)
+endforeach()
 foreach(np IN ITEMS 1 4)
     add_test(NAME memory_estimate.np${np}.threads2
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np}
                      ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_memory_estimate> ${MPIEXEC_POSTFLAGS})
     set_tests_properties(memory_estimate.np${np}.threads2 PROPERTIES
-        PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_WAIT_POLICY=passive" TIMEOUT 300)
+        PROCESSORS ${np} ENVIRONMENT "OMP_NUM_THREADS=2;OMP_WAIT_POLICY=passive" TIMEOUT 900)
 endforeach()
 
 #[[
