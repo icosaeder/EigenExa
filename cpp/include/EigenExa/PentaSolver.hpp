@@ -73,12 +73,18 @@ public:
         BisectAndInvIter
     };
 
-    /// Tuning parameters; the defaults are those of the reference, but for the method for T (BI2).
+    /// Tuning parameters; the defaults are those of the reference, but for the method for T (BI2) and the
+    /// reduction's block size (96, N6c4).
     struct Options
     {
-        /// Block size of the reduction (m_forward), positive; rounded up to a multiple of the half-bandwidth
-        /// (the reduction works on tuples of h columns; D22 since N6b4).
-        Index reductionBlockSize = 48;
+        /**
+         * Block size of the reduction (m_forward), positive; rounded up to a multiple of the half-bandwidth
+         * (the reduction works on tuples of h columns; D22 since N6b4). The default 96 (the reference's 48)
+         * is a multiple of every h of BI2, and was the fastest for h = 4 and 8 from n = 20000 on (N6c4: a
+         * wider panel halves the trailing update's traffic of A, at a panel cost that grows with it). A
+         * small h prefers a smaller block: at h = 2 and n = 10000, 48 was 3.6 % faster.
+         */
+        Index reductionBlockSize = 96;
         Index backTransformBlockSize = 128;            ///< Block size of the back-transformation (m_backward).
         GridOrder gridOrder = GridOrder::ColumnMajor;  ///< Rank order of the process grid (Types.hpp).
         PentaEigensolver pentaEigensolver = PentaEigensolver::BisectAndInvIter;  ///< The method for T.

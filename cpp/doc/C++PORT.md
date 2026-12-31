@@ -181,7 +181,7 @@ class PentaSolver
 public:
     struct Options
     {
-        Index reductionBlockSize        = 48;    // was m_forward
+        Index reductionBlockSize        = 96;    // was m_forward (48; 96 since N6c4)
         Index backTransformBlockSize    = 128;   // was m_backward
         GridOrder gridOrder             = GridOrder::ColumnMajor;  // was 'C' (see D12)
     };
@@ -1274,7 +1274,7 @@ created.
 | `x_inod`, `y_inod`         | this rank's grid coordinates (1-based)            | `myGridRow`, `myGridCol` (0-based) |
 | `x_COMM_WORLD`, `y_COMM_WORLD` | communicators along a grid column / row       | `colComm`, `rowComm`      |
 | `nx`, `ny` (`eigen_get_matdims`) | leading dimension / column capacity of local arrays | `LocalLayout::ld`, `LocalLayout::colCapacity` |
-| `m_forward` (48)           | block size of the reduction                       | `reductionBlockSize`      |
+| `m_forward` (48)           | block size of the reduction                       | `reductionBlockSize` (96 since N6c4) |
 | `m_backward` (128)         | block size of the back-transformation             | `backTransformBlockSize`  |
 | `eigen_NB` (64)            | ScaLAPACK block size inside D&C                   | `dcBlockSize`             |
 | `MBAND` (2)                | half-bandwidth of `T` (pentadiagonal)             | `kHalfBandwidth`; the reduction's `m_h`, any h since N6b3b |
@@ -1755,7 +1755,7 @@ through `comm_C.cpp`, so the reductions take the compiler-dependent path of
 D16) and the grid helpers of `eigen_libs0.F`.
 
 *The algorithm* (1-based, as in the reference; MBAND = 2; m = block size
-`reductionBlockSize`, default 48, capped at n). The columns are reduced from
+`reductionBlockSize`, default 48, 96 since N6c4, capped at n). The columns are reduced from
 the right, two at a time (the reflectors come in pairs, a block Householder
 of width 2), in panels of m columns; A is stored in its upper triangle, its
 diagonal separately while a panel is worked on.

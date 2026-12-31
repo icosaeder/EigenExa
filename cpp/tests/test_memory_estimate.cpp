@@ -187,8 +187,8 @@ private:
     /// The reduction alone to half-bandwidth @p h: each process's heap peak against its workspaceBytes.
     static void reductionCase(const ProcessGrid &grid, Index n, Index h, int rank)
     {
-        constexpr Index kBlockSize = 48;  // PentaSolver's default reductionBlockSize
-        const LocalLayout layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), kBlockSize);
+        const Index blockSize = PentaSolver::Options{}.reductionBlockSize;  // PentaSolver's default
+        const LocalLayout layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), blockSize);
         const Index ld = layout.ld();
         std::vector<double> a = TestMatrix::local(n, kSeed, layout, ld);
         const Index lde = Math::roundUp(n, 4);
@@ -199,12 +199,12 @@ private:
         const std::int64_t before = HeapCounter::live();
         HeapCounter::resetPeak();
         {
-            PentadiagonalReduction reduction(grid, n, kBlockSize, h, false);
+            PentadiagonalReduction reduction(grid, n, blockSize, h, false);
             reduction.reduce(a.data(), ld, d.data(), e.data(), lde);
         }
         const std::int64_t measured = HeapCounter::peak() - before;
         const auto bound = static_cast<std::int64_t>(
-            PentadiagonalReduction::workspaceBytes(grid.place(), n, kBlockSize, h));
+            PentadiagonalReduction::workspaceBytes(grid.place(), n, blockSize, h));
         std::int64_t excess = measured - bound;
         std::int64_t largest[2] = {measured, bound};
         MPI_Allreduce(MPI_IN_PLACE, &excess, 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);

@@ -33,7 +33,8 @@
  *   --magnitude      the matrix is the test matrix times M (default 1), e.g. to
  *                    exercise the scaling stage
  *   --order          process grid order; default C
- *   --mf, --mb       block sizes of reduction / back-transformation; default 48, 128
+ *   --mf, --mb       block sizes of reduction / back-transformation; default
+ *                    PentaSolver::Options's (96, 128)
  *   --repeat         number of timed solves (A is refilled before each); default 1
  *   --check          compute residual and orthogonality (support/Verification.hpp)
  *                    and fail if they exceed the tolerances; with LP64 libraries
@@ -187,8 +188,8 @@ private:
         std::uint64_t seed = 1;
         double magnitude = 1.0;
         char order = 'C';
-        int mForward = 48;
-        int mBackward = 128;
+        int mForward = static_cast<int>(PentaSolver::Options{}.reductionBlockSize);
+        int mBackward = static_cast<int>(PentaSolver::Options{}.backTransformBlockSize);
         int halfBandwidth = 0;  // --half-bandwidth; 0: the library's default
         int repeat = 1;
         bool check = false;

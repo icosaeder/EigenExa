@@ -137,8 +137,9 @@ Frobenius norm of A), with a Makefile (section 4).
     `A`; at least `ldz * layout(n).colCapacity()` doubles. The solver also
     uses `z` as workspace: its padding holds intermediate values afterwards.
   - `n = 0` does nothing.
-- `Options`: `reductionBlockSize` (48; rounded up to a multiple of the
-  half-bandwidth), `backTransformBlockSize`
+- `Options`: `reductionBlockSize` (96, the reference's 48: faster for
+  the wider bands, while at h = 2 48 can be slightly faster; rounded up
+  to a multiple of the half-bandwidth), `backTransformBlockSize`
   (128), `gridOrder` (`ColumnMajor` or `RowMajor`, how ranks fill the
   grid), `pentaEigensolver` (`BisectAndInvIter`, the default, or
   `DivideAndConquer`: the method for the eigenproblem of the pentadiagonal
@@ -531,7 +532,7 @@ with `--impl reference`),
 `--n` (default 1000), `--seed` (1),
 `--magnitude M` (the test matrix times `M`, default 1; e.g. to exercise the
 scaling),
-`--order C|R`, `--mf` / `--mb` (block sizes, 48 / 128), `--repeat`, `--check`,
+`--order C|R`, `--mf` / `--mb` (block sizes, 96 / 128), `--repeat`, `--check`,
 `--eigenvalues FILE`, `--tol-residual`, `--tol-orthogonality`,
 `--check-samples K`, `--digest`, `--bandwidth` (the triad's memory
 bandwidth), `--log-timings` (stage times and

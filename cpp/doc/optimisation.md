@@ -2863,11 +2863,69 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
           sandbox's 30 minutes; `bisect_and_inv_iter.np1`, `.np2` timed out
           at 300 s beside 8 other tests, and passed when run again, 133
           and 77 s).
-      - Next: `benchmark_band_reduction --n 30000 --h 8` with `--mf 48` and
-        `--mf 96` on Varuna (the trailing update's rate with the new
-        blocks, and whether a wider panel lifts the cliff); then the
-        back-transformation's update tiles (128 x 48, k = 128, the same
-        structure).
+      - *Reviewed (Kon, 2026-12-31): OK, all tests pass on macOS and
+        Varuna. Committed.*
+      - The Mac again with 2 threads per process (Kon, 2026-12-31; 4
+        processes): 256 x 128 1.18, 1.14, 1.20 times 96 x 32 at m = 10000,
+        12500, 15000; the best, 256 x 256 or 512 x 256, 1.18 to 1.23
+        (256 x 128 within 6 % of it). The default stays: as the L2 rule
+        expects, the Mac's larger caches prefer somewhat larger blocks, and
+        the difference there is small.
+      - `benchmark_band_reduction --n 30000 --h 8` on Varuna (Kon,
+        2026-12-31; 4 processes of 2 threads, pinned), 256 x 128 blocks:
+
+        | mf | time    | multiply | trailing       | panel  | comm  | trailing GFLOP/s |
+        |----|---------|----------|----------------|--------|-------|------------------|
+        | 48 | 227.9 s | 135.3 s  | 83.3 s         | 7.5 s  | 3.6 s | 216.1            |
+        | 96 | 210.7 s | 134.7 s  | 62.7 s         | 11.2 s | 3.4 s | 286.9            |
+
+        With the old 96 x 32 blocks the trailing update took 111.3 s (162
+        GFLOP/s): the new blocks 1.34 times, as the probe at m = 15000
+        (1.36). mf = 96 another 1.33 times on the trailing update (287
+        GFLOP/s, near the probe's 310 at m = 12500, below the cliff): A's
+        traffic, halved by the wider panel, was the remaining bound, as
+        expected. The panel's work grows with mf (7.5 -> 11.2 s); in all
+        -17.2 s (-7.5 %). The multiply (33.3 GB/s, Varuna's bandwidth) is
+        now 64 % of the reduction, unchanged by mf.
+      - The mf sweep with the new blocks (Kon, 2026-12-31; Varuna as
+        above), the reduction's time:
+
+        | mf  | n = 30000, h = 8 | n = 20000, h = 4 | n = 20000, h = 2 | n = 10000, h = 2 |
+        |-----|------------------|------------------|------------------|------------------|
+        | 48  | 227.9 s          | 94.0 s           | 160.1 s          | 20.58 s          |
+        | 64  | 220.0 s          |                  |                  |                  |
+        | 96  | 210.7 s          | 92.3 s           | 160.8 s          | 21.32 s          |
+        | 128 | 214.2 s          | 93.9 s           |                  |                  |
+        | 192 | 220.5 s          |                  |                  |                  |
+
+        The trailing update gains up to mf = 96 and little beyond (n =
+        30000: 287 GFLOP/s at 96, 289 at 192); the panel's work grows
+        linearly (7.5, 8.7, 11.2, 14.3, 21.1 s at n = 30000). 96 is the
+        best for h = 4 and 8 at both local sizes (10000, 15000); at h = 2
+        48 is 0.5 % (n = 20000) and 3.6 % (n = 10000) faster, the
+        multiply there dominating (83 to 85 %).
+      - Decided (Kon, 2026-12-31): the default `reductionBlockSize` becomes
+        96, for every h and method (no mf by h: more code for no real
+        gain; h = 2 pays only for matrices below EigenExa's range, from
+        about 50000 on, where other libraries such as ELPA do better
+        anyway). Documented that a small h may prefer a smaller block.
+      - Done: `Options::reductionBlockSize` 48 -> 96 (the first default
+        apart from the method for T that is not the reference's; its
+        comment and the struct's say so); `benchmark_solver --mf`,
+        `--mb` and `benchmark_band_reduction --mf` now default to
+        `PentaSolver::Options`'s values instead of their own copies;
+        README, C++PORT.md (the API sketch, the name table, the
+        reduction's description). The tests that pass 48 explicitly (the
+        rounding checks, the option tables of `test_penta_solver`) stay;
+        `test_memory_estimate`'s reduction-alone case takes the option's
+        default instead of its own copy of 48.
+      - Sandbox: the digests at `--mf 48` as before (n6b3a), at the new
+        default new ones; residual and orthogonality at n = 1500 on 4
+        processes the same at 48 and 96 (BI2 3.20e-15 / 3.23e-15, 7.5e-17
+        both; D&C 4.45e-15 / 4.47e-15, 1.57e-16 / 1.58e-16); the CTests
+        pass (125, in two groups).
+        The sandbox's digests change with the benchmark's default: new
+        reference digests at mf = 96; at `--mf 48` the old ones.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

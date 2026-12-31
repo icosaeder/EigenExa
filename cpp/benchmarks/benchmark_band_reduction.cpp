@@ -12,7 +12,7 @@
  *   --n       matrix size; default 4000
  *   --h       half-bandwidths, 1 .. 64; default 2
  *   --mf      the reduction block size before its rounding up to a multiple of
- *             h; default 48 (PentaSolver's default)
+ *             h; default PentaSolver::Options's (96)
  *   --chunk   the multiply's rows per chunk, 160, 80, 40 or 20 for every h;
  *             default 0: the reduction's choice for each h
  *             (PentadiagonalReduction::chunkRows)
@@ -29,7 +29,7 @@
  * are the maximum over the processes, in the fastest repeat.
  *
  * Output: one line per h, then a summary per h
- *   RESULT n=4000 p=4 grid=2x2 threads=2 h=8 mf=48 chunk=160 tile=256x128 time=... red_multiply=...
+ *   RESULT n=4000 p=4 grid=2x2 threads=2 h=8 mf=96 chunk=160 tile=256x128 time=... red_multiply=...
  *          red_trailing=... red_panel=... red_comm=... red_gflops=... red_multiply_gbs=...
  *          red_trailing_gflops=... dependent=...
  * mf: the block size used (rounded up to a multiple of h, at most n);
@@ -44,6 +44,7 @@
  */
 #include "CommandLine.hpp"
 #include "EigenExa/LocalLayout.hpp"
+#include "EigenExa/PentaSolver.hpp"
 #include "Math.hpp"
 #include "PentadiagonalReduction.hpp"
 #include "ProcessGrid.hpp"
@@ -71,7 +72,6 @@ class BandReductionBenchmark
 {
 private:
     static constexpr Index kDefaultSize = 4000;
-    static constexpr Index kDefaultBlockSize = 48;
     /// The layout's block size (PentaSolver's default back-transformation block, which sets A's ld).
     static constexpr Index kLayoutBlockSize = 128;
     static constexpr int kDefaultRepeat = 3;
@@ -140,7 +140,7 @@ public:
 
         Index n = kDefaultSize;
         std::vector<Index> heights = {2};
-        Index blockSize = kDefaultBlockSize;
+        Index blockSize = PentaSolver::Options{}.reductionBlockSize;
         Index chunkRows = 0;
         Index tileRows = PentadiagonalReduction::kTrailingRowBlock;
         Index tileColumns = PentadiagonalReduction::kTrailingColumnBlock;
