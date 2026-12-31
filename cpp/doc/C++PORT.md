@@ -1315,7 +1315,7 @@ created.
 | `u0`, `u1`, `v0`, `v1` (`compute_v`, `local_2update`) | the pair's *second* and *first* column (k_1, k_1 - 1), unlike in `compute_u` | `uS`, `uF`, `vS`, `vF` (`updatePanel`); `u(1)`, `u(0)`, `v(1)`, `v(0)` in `computeUpdateVectors` since N6b3b |
 | `u_t(1:4, *)`, `g_g`, `LX` (`compute_v`) | the products, the 2 x 2 matrix G, rows per block | `m_updateProducts`, G in `m_tupleMatrices` (`gFF`, `gFS`, `gSS`, `gUU` until N6b3b), `kProductBlock` (1024) |
 | `eigen_common_2update` (`eigen_t1.F`) | the trailing update A := A - U V^T - V U^T after a panel | `PentadiagonalReduction::updateTrailingMatrix` |
-| `BLAS_CHUNK_M`, `BLAS_CHUNK_N`, `ii_step` (`common_2update`) | local rows and columns per block, the block counter | `kTrailingRowBlock` (96), `kTrailingColumnBlock` (32), the block's index |
+| `BLAS_CHUNK_M`, `BLAS_CHUNK_N`, `ii_step` (`common_2update`) | local rows and columns per block, the block counter | `kTrailingRowBlock` (96, 256 since N6c4), `kTrailingColumnBlock` (32, 128 since N6c4), the block's index |
 | `eigen_prd`, `eigen_prd_stub`, `eigen_prd_body` | the stage | `PentadiagonalReduction::reduce` |
 | `eigen_dcx`, `my_pdsxedc`  | the divide-and-conquer stage; its scaling and sort around `my_pdlaed0` | (phase 5) |
 | `my_pdlaed0`, `my_pdlaed1` | tearing, leaves and merges; one rank-one update of a merge | (phase 5) |
@@ -2224,15 +2224,17 @@ state the stage passes through):
     columns left of it, with the panel's width reflectors and update
     vectors (u_x, v_x by row, u_y, v_y by column). By blocks as the
     reference's loop type 2 (its type 1 is compiled out): the local columns
-    of the global columns < base in groups of 32 (`BLAS_CHUNK_N`), for
-    each group the local rows of the global rows <= its last column in
-    blocks of 96 (`BLAS_CHUNK_M`), and in each row block the group's
+    of the global columns < base in groups of 32 (`BLAS_CHUNK_N`; 128
+    since N6c4, optimisation.md), for each group the local rows of the
+    global rows <= its last column in blocks of 96 (`BLAS_CHUNK_M`; 256
+    since N6c4), and in each row block the group's
     columns from the first whose global index is >= that of the block's
     first row (the reference's `eigen_loop_start`, `_end` and
     `eigen_translate_l2g` translated to `localRowCount`, `localColCount`,
     `globalRow`, `globalCol`). The blocks cover the upper triangle and the
-    diagonal, and some elements below the diagonal (dead values, but
-    compared). Each block: two `dgemm` calls with k = width, A_b := A_b -
+    diagonal, and some elements below the diagonal (dead values, compared
+    with the reference's at this step; since N6c4's larger blocks they
+    differ from the reference's, nothing reads them). Each block: two `dgemm` calls with k = width, A_b := A_b -
     U_b V_b^T, then A_b := A_b - V_b U_b^T, as the reference. The blocks
     are collected in the reference's order and dealt round-robin to the
     threads (`schedule(static, 1)`, the reference's `mod(ii_step,
@@ -2936,7 +2938,8 @@ Steps:
     at most n or `m_ldq` (both checked in the constructor) or a constant
     (HBW, dsyevd's workspace for a 64-row leaf); in `BackTransformation`
     tile sizes (constants) or row counts at most the checked `rows`; in
-    `PentadiagonalReduction` the 96 x 32 blocks of the trailing update;
+    `PentadiagonalReduction` the blocks of the trailing update (at most the
+    local row and column counts);
     `ProcessGrid`'s BLACS context is an `MPI_Fint`. Arithmetic in
     `Lapack::Int`: only the D&C's `pdgemm` indices (sums at most n).
   - `static_cast<int>` and `int` variables: process, grid, thread, type

@@ -31,7 +31,8 @@ add_executable(benchmark_band_reduction benchmark_band_reduction.cpp)
 target_link_libraries(benchmark_band_reduction PRIVATE eigenexa_test_support)
 add_test(NAME band_reduction_benchmark
          COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
-                 $<TARGET_FILE:benchmark_band_reduction> ${MPIEXEC_POSTFLAGS} --n 300 --h 2,3,16 --repeat 1)
+                 $<TARGET_FILE:benchmark_band_reduction> ${MPIEXEC_POSTFLAGS} --n 300 --h 2,3,16 --repeat 1
+                 --tile 7x5)
 set_tests_properties(band_reduction_benchmark PROPERTIES
     PROCESSORS 2 ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 300)
 

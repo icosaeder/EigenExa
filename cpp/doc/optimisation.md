@@ -2811,6 +2811,63 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         256x128,256x256,512x128,512x256` by default, also `one`, `column`),
         the speed-up over the first, the blocks per panel; pages `default`
         (no advice, as the solver's arrays), `4k`, `huge`.
+      - Tile sweep (Kon, 2026-12-31), GFLOP/s of all processes, speed-up
+        over 96 x 32 in brackets; max diff 0 for every shape on both:
+
+        | tile    | Varuna 10000 | 12500        | 15000        | Mac 10000    | 12500        | 15000        |
+        |---------|--------------|--------------|--------------|--------------|--------------|--------------|
+        | 96x32   | 219.9        | 207.7        | 170.4        | 519.5        | 514.1        | 509.4        |
+        | 128x64  | 276.8 (1.26) | 270.7 (1.30) | 228.5 (1.34) | 554.3 (1.07) | 556.3 (1.08) | 550.6 (1.08) |
+        | 256x64  | 271.1 (1.23) | 278.8 (1.34) | 218.8 (1.28) | 556.0 (1.07) | 560.8 (1.09) | 547.8 (1.08) |
+        | 256x128 | 298.6 (1.36) | 309.9 (1.49) | 230.9 (1.36) | 573.3 (1.10) | 571.1 (1.11) | 551.4 (1.08) |
+        | 256x256 | 245.8        | 245.2        | 215.8        | 570.1 (1.10) | 581.3 (1.13) | 571.7 (1.12) |
+        | 512x128 | 235.0        | 234.0        | 189.9        | 575.9 (1.11) | 563.8 (1.10) | 553.8 (1.09) |
+        | 512x256 | 218.0        | 222.2        | 189.4        | 572.4 (1.10) | 565.9 (1.10) | 559.5 (1.10) |
+
+        Varuna as above (MKL); Mac: Kon's Apple Silicon Mac with OpenBLAS,
+        4 processes of 18 threads (no `OMP_NUM_THREADS`), so its rates are
+        not comparable with Varuna's. On Varuna the best tile is the largest
+        whose A block and vector rows fit the 512 KiB L2 (256 x 128: 256 KiB
+        of A, 192 KiB of u_x, v_x rows); 256 x 256 and 512 x 128 (512 KiB of
+        A) fall back. The Mac is nearly flat (no cliff with n either), 256 x
+        128 within 3 % of its best. The cliff on Varuna remains with every
+        tile (256 x 128: 310 -> 231 from 12500 to 15000): then bound by A's
+        own traffic, which only a wider panel (mf) reduces.
+      - Decided (Kon, 2026-12-31): the trailing update's blocks become 256 x
+        128 by default, documented as tuned for a 512 KiB L2 (the rule next
+        to the constants); tunable like the multiply's chunk, through the
+        constructor of `PentadiagonalReduction` and
+        `benchmark_band_reduction --tile`, not a public option.
+      - Done:
+        - `kTrailingRowBlock` 96 -> 256, `kTrailingColumnBlock` 32 -> 128
+          (now public, with the L2 rule and both machines' results);
+          the constructor's `trailingRows`, `trailingColumns` (0: those),
+          positive else (`Log::fail`); `updateTrailingMatrix` uses them.
+        - `benchmark_band_reduction --tile RxC`; the RESULT line gets
+          `tile=RxC` (after `chunk=`) and `red_trailing_gflops` ((2/3) n^3
+          / red_trailing, after `red_multiply_gbs`); its CTest runs with
+          `--tile 7x5` (blocks smaller than the layout's, odd sizes).
+        - `test_reduction_invariants --tile RxC`, CTests
+          `reduction_invariants.tile.np4` and `.tile.np6.threads2` with 7 x
+          5: at the test's sizes (n <= 200) the default 256 x 128 covers a
+          column group with one block, so the other CTests no longer reach
+          the loop over row blocks (checked: a loop that skipped every
+          second row block failed `tile.np4` and passed
+          `reduction_invariants.np4.threads1`).
+        - Bits: a dgemm's element is its own sum over k in every BLAS
+          tried (MKL and OpenBLAS in the probe, the reference BLAS in the
+          sandbox), so the blocks change no result: the solver's digests
+          (n <= 1500) as before.
+        - Sandbox: the digests as before; the CTests of the reduction, the
+          solver, BI2 and the benchmarks pass (the full suite ran past the
+          sandbox's 30 minutes; `bisect_and_inv_iter.np1`, `.np2` timed out
+          at 300 s beside 8 other tests, and passed when run again, 133
+          and 77 s).
+      - Next: `benchmark_band_reduction --n 30000 --h 8` with `--mf 48` and
+        `--mf 96` on Varuna (the trailing update's rate with the new
+        blocks, and whether a wider panel lifts the cliff); then the
+        back-transformation's update tiles (128 x 48, k = 128, the same
+        structure).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

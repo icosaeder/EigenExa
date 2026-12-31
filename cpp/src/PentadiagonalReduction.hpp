@@ -74,6 +74,12 @@ private:
     /// Rows per chunk of the multiply's kernel for this h (kMultiplyChunk, fewer for h > 12; multiplyPanel).
     Index m_chunkRows = 1;
 
+    /// Local rows per block of updateTrailingMatrix (kTrailingRowBlock unless the constructor sets it).
+    Index m_trailingRows = 1;
+
+    /// Local columns per group of updateTrailingMatrix (kTrailingColumnBlock unless the constructor sets it).
+    Index m_trailingColumns = 1;
+
     /// Leading dimension of the panel buffer m_panel: m_layout.ld().
     Index m_ldPanel = 1;
 
@@ -350,18 +356,20 @@ private:
      *
      * U and V are the panel's width reflectors and update vectors (m_ux,
      * m_vx in the row distribution, m_uy, m_vy in the column distribution).
-     * A is updated by blocks, as the reference (its loop type 2): the local
-     * columns of the global columns < base in groups of
-     * kTrailingColumnBlock; for each group, the local rows of the global
-     * rows <= its last column in blocks of kTrailingRowBlock, and in each
-     * row block the group's columns from the first whose global index is
-     * >= that of the block's first row. So the blocks cover the upper
+     * A is updated by blocks, in the reference's pattern (its loop type 2)
+     * with larger blocks (N6c4): the local columns of the global columns <
+     * base in groups of m_trailingColumns (kTrailingColumnBlock); for each
+     * group, the local rows of the global rows <= its last column in blocks
+     * of m_trailingRows (kTrailingRowBlock), and in each row block the
+     * group's columns from the first whose global index is >= that of the
+     * block's first row. So the blocks cover the upper
      * triangle and the diagonal, and also elements below the diagonal
      * within a block (their values are dead: nothing reads A's lower
      * triangle as data). Each block: A_b := A_b - U_b V_b^T, then
      * A_b := A_b - V_b U_b^T, two dgemm calls with k = width (the BLAS's
-     * own rounding, so equal to the reference only with the same BLAS and
-     * the same blocks); the blocks dealt round-robin to the threads in
+     * own rounding, so equal to the reference only with the same BLAS; the
+     * blocks change no element of the upper triangle with the BLAS tried,
+     * kTrailingRowBlock); the blocks dealt round-robin to the threads in
      * this order, as the reference (which does not change the arithmetic).
      */
     void updateTrailingMatrix(double *a, Index lda, Index base, Index width);
@@ -421,12 +429,6 @@ private:
 
     /// The tuple's h vectors packed for one reduction (the reference's u_t, v_t in eigen_prd_au); h m_ldv.
     std::vector<double> m_packed;
-
-    /// Local rows per block of updateTrailingMatrix (the reference's BLAS_CHUNK_M; Fujitsu's not ported, D17).
-    static constexpr Index kTrailingRowBlock = 96;
-
-    /// Local columns per group of updateTrailingMatrix (the reference's BLAS_CHUNK_N).
-    static constexpr Index kTrailingColumnBlock = 32;
 
     /// Rows per block of the sums in computeUpdateVectors (the reference's LX in eigen_prd_compute_v).
     static constexpr Index kProductBlock = 1024;
@@ -559,6 +561,27 @@ public:
     /// The largest half-bandwidth the reduction takes (the kernel's dot products of a share are on the stack).
     static constexpr Index kMaxHalfBandwidth = 64;
 
+    /**
+     * Local rows per block of updateTrailingMatrix: 256 (N6c4; the
+     * reference's BLAS_CHUNK_M was 96, Fujitsu's not ported, D17). Each block
+     * costs, besides A's block, its rows of u_x and v_x (2 x rows x width
+     * values), and the second dgemm finds the block in the cache: so the
+     * largest block that fits a core's L2 cache together with those rows was
+     * the fastest. On Varuna (i9-11900K, 512 KiB L2 per core; 4 processes of
+     * 2 threads; trailing_probe) 256 x 128 (256 KiB of A, 192 KiB of vectors
+     * at width 48) ran 1.36 to 1.49 times the reference's 96 x 32, larger
+     * blocks fell back; on an Apple Silicon Mac (OpenBLAS) every block from
+     * 128 x 64 on 1.07 to 1.13 times, 256 x 128 within 3 % of the best. A
+     * CPU with a larger L2 may prefer larger blocks: the constructor's
+     * trailingRows, trailingColumns set them (benchmark_band_reduction
+     * --tile).
+     */
+    static constexpr Index kTrailingRowBlock = 256;
+
+    /// Local columns per group of updateTrailingMatrix: 128 (N6c4, see kTrailingRowBlock; the reference's
+    /// BLAS_CHUNK_N was 32).
+    static constexpr Index kTrailingColumnBlock = 128;
+
     /// The columns per panel for @p blockSize and @p h: blockSize rounded up to a multiple of h, at most n.
     static Index panelColumns(Index n, Index blockSize, Index h) { return std::min(Math::roundUp(blockSize, h), n); }
 
@@ -584,8 +607,8 @@ public:
      * @param grid           Process grid; must outlive this object.
      * @param n              Matrix size, n >= 1.
      * @param blockSize      Columns per panel (the reduction block size,
-     *                       m_forward; even, D22, at h = 2); rounded up to a
-     *                       multiple of h (N6b3), then capped at n.
+     *                       m_forward), positive; rounded up to a multiple of
+     *                       h (N6b3), then capped at n.
      * @param halfBandwidth  h, 1 .. kMaxHalfBandwidth (2: pentadiagonal, the
      *                       reference's).
      * @param timed          Whether reduce() measures the times of its parts
@@ -593,9 +616,17 @@ public:
      * @param chunkRows      The multiply's rows per chunk: 0 (default)
      *                       chunkRows(h); else one of kMultiplyChunk / 1, 2,
      *                       4, 8 (benchmark_band_reduction --chunk, N6b3c).
+     * @param trailingRows   The trailing update's local rows per block: 0
+     *                       (default) kTrailingRowBlock; else positive
+     *                       (benchmark_band_reduction --tile, N6c4). The
+     *                       blocks do not change the BLAS's arithmetic per
+     *                       element with the BLAS tried (MKL, OpenBLAS,
+     *                       reference), so the results neither.
+     * @param trailingColumns  Its local columns per group: 0 (default)
+     *                       kTrailingColumnBlock; else positive.
      */
     PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth, bool timed,
-                           Index chunkRows = 0);
+                           Index chunkRows = 0, Index trailingRows = 0, Index trailingColumns = 0);
 
     /**
      * @brief The bytes this process's reduction of n x n matrices on @p grid

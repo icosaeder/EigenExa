@@ -65,7 +65,10 @@
  * order 'C', one line per matrix and block sizes. h = 2 by default; "--h H"
  * that h; "--wide" (N6b3b; CTests reduction_invariants.wide.*) every h > 2
  * of SupportedHalfBandwidths (BandKernels.hpp), each with the tolerances
- * above (the same units of max(n, 32) eps for every h).
+ * above (the same units of max(n, 32) eps for every h). "--tile RxC" the
+ * trailing update's blocks (N6c4; CTests reduction_invariants.tile.*, 7x5:
+ * many blocks per group at these sizes, where the default 256 x 128 covers
+ * a group with one).
  *
  * Returns 0 on every rank if all checks pass.
  */
@@ -123,6 +126,10 @@ private:
     static inline int m_rank = 0;
     /// The half-bandwidth h of the current run.
     static inline Index m_h = 2;
+
+    /// The trailing update's blocks, local rows and columns ("--tile"; 0: the reduction's default).
+    static inline Index m_tileRows = 0;
+    static inline Index m_tileColumns = 0;
 
     /// A test matrix: its name, its eigenvalues (empty: by dsyevd), a function of the global indices.
     struct Matrix
@@ -278,7 +285,8 @@ private:
         std::vector<double> d(static_cast<std::size_t>(n));
         std::vector<double> e(static_cast<std::size_t>(m_h * lde), 0.0);
         {
-            PentadiagonalReduction reduction(grid, n, std::min(sizes.reduction, std::max<Index>(n, 2)), m_h, false);
+            PentadiagonalReduction reduction(grid, n, std::min(sizes.reduction, std::max<Index>(n, 2)), m_h, false, 0,
+                                             m_tileRows, m_tileColumns);
             reduction.reduce(a.data(), ld, d.data(), e.data(), lde);
         }
         // T, dense: T(c - k - 1, c) = e(k lde + c).
@@ -420,7 +428,7 @@ private:
         const int saved = omp_get_max_threads();
         omp_set_num_threads(threads);
         {
-            PentadiagonalReduction reduction(grid, n, blockSize, m_h, false);
+            PentadiagonalReduction reduction(grid, n, blockSize, m_h, false, 0, m_tileRows, m_tileColumns);
             reduction.reduce(a.data(), ld, de.data(), &de[static_cast<std::size_t>(n)], n);
         }
         omp_set_num_threads(saved);
@@ -654,6 +662,13 @@ public:
             else if (i + 1 < argc && std::strcmp(argv[i], "--h") == 0)
             {
                 onlyH = std::atoll(argv[++i]);
+            }
+            else if (i + 1 < argc && std::strcmp(argv[i], "--tile") == 0)
+            {
+                const std::string tile = argv[++i];
+                const std::size_t times = tile.find('x');
+                m_tileRows = std::atoll(tile.substr(0, times).c_str());
+                m_tileColumns = times == std::string::npos ? 0 : std::atoll(tile.substr(times + 1).c_str());
             }
         }
         const std::vector<GridOrder> orders =

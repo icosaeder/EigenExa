@@ -289,6 +289,24 @@ foreach(_config IN ITEMS "1;1" "4;1" "6;2")
         ENVIRONMENT "OMP_NUM_THREADS=${_threads};OMP_WAIT_POLICY=passive"
         TIMEOUT 900)
 endforeach()
+# The trailing update in blocks of 7 x 5 (--tile; N6c4): many blocks per column group at the test's sizes.
+foreach(_config IN ITEMS "4;1" "6;2")
+    list(GET _config 0 _np)
+    list(GET _config 1 _threads)
+    if(_threads EQUAL 1)
+        set(_name reduction_invariants.tile.np${_np})
+    else()
+        set(_name reduction_invariants.tile.np${_np}.threads${_threads})
+    endif()
+    math(EXPR _processors "${_np} * ${_threads}")
+    add_test(NAME ${_name}
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${_np}
+                     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_reduction_invariants> ${MPIEXEC_POSTFLAGS} --tile 7x5)
+    set_tests_properties(${_name} PROPERTIES
+        PROCESSORS ${_processors}
+        ENVIRONMENT "OMP_NUM_THREADS=${_threads};OMP_WAIT_POLICY=passive"
+        TIMEOUT 900)
+endforeach()
 
 # --- Digests of results, to compare builds bit for bit (support/Digest.hpp; step 6.2).
 # --- The integer width of the linked libraries (src/IntegerWidth.hpp; D32).

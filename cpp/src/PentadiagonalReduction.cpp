@@ -24,13 +24,16 @@ namespace EigenExa
 {
 
 PentadiagonalReduction::PentadiagonalReduction(const ProcessGrid &grid, Index n, Index blockSize,
-                                               Index halfBandwidth, bool timed, Index chunkRows) :
+                                               Index halfBandwidth, bool timed, Index chunkRows, Index trailingRows,
+                                               Index trailingColumns) :
     m_grid(grid),
     m_layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), blockSize),
     m_n(n),
     m_h(halfBandwidth),
     m_blockSize(panelColumns(n, blockSize, std::max<Index>(halfBandwidth, 1))),
     m_chunkRows(chunkRows > 0 ? chunkRows : PentadiagonalReduction::chunkRows(std::max<Index>(halfBandwidth, 1))),
+    m_trailingRows(trailingRows != 0 ? trailingRows : kTrailingRowBlock),
+    m_trailingColumns(trailingColumns != 0 ? trailingColumns : kTrailingColumnBlock),
     m_ldPanel(m_layout.ld()),
     m_ldv(vectorLeadingDimension(n, grid.rows())),
     m_panel(static_cast<std::size_t>(m_ldPanel * m_blockSize)),
@@ -49,6 +52,12 @@ PentadiagonalReduction::PentadiagonalReduction(const ProcessGrid &grid, Index n,
     {
         Log::fail("PentadiagonalReduction: " + std::to_string(m_chunkRows) + " rows per chunk, must be " +
                       std::to_string(kMultiplyChunk) + " / 1, 2, 4 or 8",
+                  grid.comm(), 1);
+    }
+    if (m_trailingRows < 1 || m_trailingColumns < 1)
+    {
+        Log::fail("PentadiagonalReduction: trailing update blocks of " + std::to_string(m_trailingRows) + " x " +
+                      std::to_string(m_trailingColumns) + ", must be positive",
                   grid.comm(), 1);
     }
     if (halfBandwidth < 1 || halfBandwidth > kMaxHalfBandwidth)
@@ -1163,13 +1172,13 @@ void PentadiagonalReduction::updateTrailingMatrix(double *a, Index lda, Index ba
     // = localCount(g - 1)).
     std::vector<std::array<Index, 4>> blocks;
     const Index columnEnd = m_layout.localColCount(base);
-    for (Index c0 = 0; c0 < columnEnd; c0 += kTrailingColumnBlock)
+    for (Index c0 = 0; c0 < columnEnd; c0 += m_trailingColumns)
     {
-        const Index c1 = std::min(c0 + kTrailingColumnBlock, columnEnd);
+        const Index c1 = std::min(c0 + m_trailingColumns, columnEnd);
         const Index rowEnd = m_layout.localRowCount(m_layout.globalCol(c1 - 1) + 1);
-        for (Index r0 = 0; r0 < rowEnd; r0 += kTrailingRowBlock)
+        for (Index r0 = 0; r0 < rowEnd; r0 += m_trailingRows)
         {
-            const Index r1 = std::min(r0 + kTrailingRowBlock, rowEnd);
+            const Index r1 = std::min(r0 + m_trailingRows, rowEnd);
             const Index first = std::max(c0, m_layout.localColCount(m_layout.globalRow(r0)));
             if (first < c1)
             {
