@@ -2919,13 +2919,27 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         rounding checks, the option tables of `test_penta_solver`) stay;
         `test_memory_estimate`'s reduction-alone case takes the option's
         default instead of its own copy of 48.
+        The sandbox's digests change with the benchmark's default: new
+        reference digests at mf = 96; at `--mf 48` the old ones.
       - Sandbox: the digests at `--mf 48` as before (n6b3a), at the new
         default new ones; residual and orthogonality at n = 1500 on 4
         processes the same at 48 and 96 (BI2 3.20e-15 / 3.23e-15, 7.5e-17
         both; D&C 4.45e-15 / 4.47e-15, 1.57e-16 / 1.58e-16); the CTests
         pass (125, in two groups).
-        The sandbox's digests change with the benchmark's default: new
-        reference digests at mf = 96; at `--mf 48` the old ones.
+      - *Reviewed (Kon, 2026-12-31): OK. Committed.*
+      - The back-transformation's update next (Kon, 2026-12-31): a probe
+        first, `prototype/bench/backtransform_probe.cpp`. Per block of k =
+        128 reflectors `applyBlock` passes Z twice: W := V^T Z on tiles of
+        64 columns (each tile reads all of V: V's traffic k / 64 = 2 times
+        Z's), then Z := Z + V W on 128 x 48 tiles, the row tiles fastest
+        (V streamed once per column strip: k / (2 x 48) = 1.33 times Z's
+        reading and writing). The probe times both passes on a local Z of
+        m x m (as the last blocks, which have all the rows) with other tiles:
+        `--w-tiles` (columns per tile, 0 one per thread), `--update-tiles`
+        RxC (row tiles fastest) or RxCc (column tiles fastest, W streamed
+        once per row strip instead: k / (2 R)). Sandbox: the results equal
+        the library's tiles bit for bit with the reference BLAS (rates not
+        meaningful there).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
