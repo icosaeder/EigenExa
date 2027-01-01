@@ -6,6 +6,7 @@
 
 #include "CachePadding.hpp"
 #include "Lapack.hpp"
+#include "Log.hpp"
 #include "MPI.hpp"
 #include "Math.hpp"
 #include "ProcessGrid.hpp"
@@ -13,23 +14,34 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <string>
 #include <utility>
 
 namespace EigenExa
 {
 
 BackTransformation::BackTransformation(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth,
-                                       bool timed) :
+                                       bool timed, Index wTileColumns, Index updateTileRows,
+                                       Index updateTileColumns) :
     m_grid(grid),
     m_layout(n, grid.rows(), grid.cols(), grid.myRow(), grid.myCol(), blockSize),
     m_n(n),
     m_blockSize(std::clamp<Index>(blockSize, 1, kMaxBlockSize)),
     m_halfBandwidth(halfBandwidth),
+    m_wTileColumns(wTileColumns != 0 ? wTileColumns : wTileColumnsFor(m_blockSize)),
+    m_updateTileRows(updateTileRows != 0 ? updateTileRows : kUpdateTileRows),
+    m_updateTileColumns(updateTileColumns != 0 ? updateTileColumns : kUpdateTileColumns),
     m_reflector(static_cast<std::size_t>(std::max<Index>(m_layout.localRows(), 1))),
     m_products(static_cast<std::size_t>(std::max<Index>(m_layout.localCols(), 1))),
     m_timed(timed)
 {
-    // nop.
+    if (m_wTileColumns < 1 || m_updateTileRows < 1 || m_updateTileColumns < 1)
+    {
+        Log::fail("BackTransformation: tiles of W " + std::to_string(m_wTileColumns) + " columns, of the update " +
+                      std::to_string(m_updateTileRows) + " x " + std::to_string(m_updateTileColumns) +
+                      ", must be positive",
+                  grid.comm(), 1);
+    }
 }
 
 std::size_t BackTransformation::workspaceBytes(const GridPlace &grid, Index n, Index blockSize, Index halfBandwidth)
@@ -239,7 +251,7 @@ void BackTransformation::applyBlock(Index first, double *z, Index ldz, Index ldv
     const double zero = 0.0;
 
     // S := -V^T V in the lower triangle, by tiles of kSTile x kSTile (the
-    // diagonal tiles entirely), and W := V^T Z by tiles of kWTileColumns
+    // diagonal tiles entirely), and W := V^T Z by tiles of m_wTileColumns
     // columns of Z; every tile is one dgemm on one thread.
     if (rows > 0)
     {
@@ -270,9 +282,9 @@ void BackTransformation::applyBlock(Index first, double *z, Index ldz, Index ldv
                        &blasLdv, &zero, &s[i0 + j0 * m], &blasLds, 1, 1);
             }
 #pragma omp for schedule(static)
-            for (Index c0 = 0; c0 < cols; c0 += kWTileColumns)
+            for (Index c0 = 0; c0 < cols; c0 += m_wTileColumns)
             {
-                const Lapack::Int tileCols = static_cast<Lapack::Int>(std::min(kWTileColumns, cols - c0));
+                const Lapack::Int tileCols = static_cast<Lapack::Int>(std::min(m_wTileColumns, cols - c0));
                 dgemm_("T", "N", &blasM, &tileCols, &blasRows, &one, v, &blasLdv, &z[c0 * ldz], &blasLdz, &zero,
                        &w[c0 * m], &blasM, 1, 1);
             }
@@ -307,8 +319,8 @@ void BackTransformation::applyBlock(Index first, double *z, Index ldz, Index ldv
 
     if (rows > 0)
     {
-        const Index rowTiles = Math::ceilDiv(rows, kUpdateTileRows);
-        const Index updateTileCount = rowTiles * Math::ceilDiv(cols, kUpdateTileColumns);
+        const Index rowTiles = Math::ceilDiv(rows, m_updateTileRows);
+        const Index updateTileCount = rowTiles * Math::ceilDiv(cols, m_updateTileColumns);
 #pragma omp parallel
         {
             // V := V S^-1: the rows of V split over the threads as in the
@@ -324,14 +336,14 @@ void BackTransformation::applyBlock(Index first, double *z, Index ldz, Index ldv
             }
 #pragma omp barrier
 
-            // Z := Z + V W by tiles of kUpdateTileRows x kUpdateTileColumns.
+            // Z := Z + V W by tiles of m_updateTileRows x m_updateTileColumns, the row tiles fastest.
 #pragma omp for schedule(static)
             for (Index t = 0; t < updateTileCount; ++t)
             {
-                const Index r0 = (t % rowTiles) * kUpdateTileRows;
-                const Index c0 = (t / rowTiles) * kUpdateTileColumns;
-                const Lapack::Int tileRows = static_cast<Lapack::Int>(std::min(kUpdateTileRows, rows - r0));
-                const Lapack::Int tileCols = static_cast<Lapack::Int>(std::min(kUpdateTileColumns, cols - c0));
+                const Index r0 = (t % rowTiles) * m_updateTileRows;
+                const Index c0 = (t / rowTiles) * m_updateTileColumns;
+                const Lapack::Int tileRows = static_cast<Lapack::Int>(std::min(m_updateTileRows, rows - r0));
+                const Lapack::Int tileCols = static_cast<Lapack::Int>(std::min(m_updateTileColumns, cols - c0));
                 dgemm_("N", "N", &tileRows, &tileCols, &blasM, &one, &v[r0], &blasLdv, &w[c0 * m], &blasM, &one,
                        &z[r0 + c0 * ldz], &blasLdz, 1, 1);
             }

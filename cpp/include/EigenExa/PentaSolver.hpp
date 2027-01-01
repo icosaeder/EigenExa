@@ -73,8 +73,8 @@ public:
         BisectAndInvIter
     };
 
-    /// Tuning parameters; the defaults are those of the reference, but for the method for T (BI2) and the
-    /// reduction's block size (96, N6c4).
+    /// Tuning parameters; the defaults are those of the reference, but for the method for T (BI2), the
+    /// reduction's block size (96) and the BLAS tiles (N6c4).
     struct Options
     {
         /**
@@ -109,6 +109,19 @@ public:
         /// on: then fewer vectors per round, more rounds (one MPI_Alltoallv each); the results do not depend on
         /// it.
         std::size_t bisectAndInvIterRoundBytes = std::size_t{256} << 20;
+        /**
+         * The tiles of the BLAS calls of the reduction's trailing update and of the back-transformation, in
+         * local rows and columns (N6c4): 0 (the default) the library's, tuned for a core's L2 cache of
+         * 512 KiB (doc/optimisation.md, N6c4); else positive. A CPU with another L2 may prefer other tiles
+         * (larger for a larger L2); the results do not depend on them with the BLAS tried (MKL, OpenBLAS,
+         * the reference BLAS).
+         */
+        Index reductionUpdateTileRows = 0;         ///< Rows per block of the trailing update (0: 256).
+        Index reductionUpdateTileColumns = 0;      ///< Columns per block of the trailing update (0: 128).
+        Index backTransformWTileColumns = 0;       ///< Columns of Z per tile of W = V^T Z (0: 256 KiB of W, 256
+                                                   ///< at backTransformBlockSize 128).
+        Index backTransformUpdateTileRows = 0;     ///< Rows of Z per tile of the update Z := Z + V W (0: 128).
+        Index backTransformUpdateTileColumns = 0;  ///< Columns of Z per tile of the update (0: 384).
     };
 
     /**

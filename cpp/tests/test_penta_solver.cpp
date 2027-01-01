@@ -50,6 +50,8 @@
  *   --half-bandwidth-bi2 a half-bandwidth BI2 does not support (5);
  *   --half-bandwidth-dc  a half-bandwidth other than 2 with the
  *                        divide-and-conquer (4);
+ *   --negative-tile      a negative tile size (backTransformUpdateTileColumns
+ *                        -1; N6c4);
  *   --threads            a different number of OpenMP threads per process
  *                        (2+ processes);
  *   --lp64-limit         n = 46400 on one process, beyond the D&C's LP64
@@ -457,6 +459,14 @@ private:
             options.pentaEigensolver =
                 dc ? PentaSolver::PentaEigensolver::DivideAndConquer : PentaSolver::PentaEigensolver::BisectAndInvIter;
             options.halfBandwidth = dc ? 4 : 5;
+            PentaSolver solver(MPI_COMM_WORLD, options);
+            std::printf("rank %d: mode %s did not fail\n", m_rank, mode.c_str());
+            return;
+        }
+        if (mode == "--negative-tile")
+        {
+            PentaSolver::Options options;
+            options.backTransformUpdateTileColumns = -1;
             PentaSolver solver(MPI_COMM_WORLD, options);
             std::printf("rank %d: mode %s did not fail\n", m_rank, mode.c_str());
             return;

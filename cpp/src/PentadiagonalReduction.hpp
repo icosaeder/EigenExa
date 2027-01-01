@@ -573,8 +573,9 @@ public:
      * blocks fell back; on an Apple Silicon Mac (OpenBLAS) every block from
      * 128 x 64 on 1.07 to 1.13 times, 256 x 128 within 3 % of the best. A
      * CPU with a larger L2 may prefer larger blocks: the constructor's
-     * trailingRows, trailingColumns set them (benchmark_band_reduction
-     * --tile).
+     * trailingRows, trailingColumns set them (Options::
+     * reductionUpdateTileRows, reductionUpdateTileColumns;
+     * benchmark_band_reduction --tile).
      */
     static constexpr Index kTrailingRowBlock = 256;
 

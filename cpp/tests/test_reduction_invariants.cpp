@@ -68,7 +68,9 @@
  * above (the same units of max(n, 32) eps for every h). "--tile RxC" the
  * trailing update's blocks (N6c4; CTests reduction_invariants.tile.*, 7x5:
  * many blocks per group at these sizes, where the default 256 x 128 covers
- * a group with one).
+ * a group with one); "--bt-tiles W,RxC" the back-transformation's tiles,
+ * the columns of W and the update's (N6c4; the same CTests with 5,7x3: its
+ * defaults, 256 and 128 x 384, are one tile at these sizes).
  *
  * Returns 0 on every rank if all checks pass.
  */
@@ -130,6 +132,12 @@ private:
     /// The trailing update's blocks, local rows and columns ("--tile"; 0: the reduction's default).
     static inline Index m_tileRows = 0;
     static inline Index m_tileColumns = 0;
+
+    /// The back-transformation's tiles ("--bt-tiles W,RxC"; 0: its defaults): columns of W, rows and columns of
+    /// the update.
+    static inline Index m_wTileColumns = 0;
+    static inline Index m_updateTileRows = 0;
+    static inline Index m_updateTileColumns = 0;
 
     /// A test matrix: its name, its eigenvalues (empty: by dsyevd), a function of the global indices.
     struct Matrix
@@ -313,7 +321,8 @@ private:
             }
         }
         {
-            BackTransformation backTransformation(grid, n, sizes.backTransformation, m_h, false);
+            BackTransformation backTransformation(grid, n, sizes.backTransformation, m_h, false, m_wTileColumns,
+                                                  m_updateTileRows, m_updateTileColumns);
             std::vector<double> beta(e.begin() + (m_h - 1) * lde, e.begin() + (m_h - 1) * lde + n);
             backTransformation.apply(a.data(), ld, beta.data(), q.data(), ld);
         }
@@ -479,7 +488,8 @@ private:
             }
         }
         {
-            BackTransformation backTransformation(grid, n, blockSize, m_h, false);
+            BackTransformation backTransformation(grid, n, blockSize, m_h, false, m_wTileColumns, m_updateTileRows,
+                                                  m_updateTileColumns);
             std::vector<double> beta = sigma;
             backTransformation.apply(a.data(), ld, beta.data(), q.data(), ld);
         }
@@ -669,6 +679,18 @@ public:
                 const std::size_t times = tile.find('x');
                 m_tileRows = std::atoll(tile.substr(0, times).c_str());
                 m_tileColumns = times == std::string::npos ? 0 : std::atoll(tile.substr(times + 1).c_str());
+            }
+            else if (i + 1 < argc && std::strcmp(argv[i], "--bt-tiles") == 0)
+            {
+                const std::string tiles = argv[++i];
+                const std::size_t comma = tiles.find(',');
+                const std::size_t times = tiles.find('x');
+                m_wTileColumns = std::atoll(tiles.substr(0, comma).c_str());
+                if (comma != std::string::npos)
+                {
+                    m_updateTileRows = std::atoll(tiles.substr(comma + 1, times - comma - 1).c_str());
+                    m_updateTileColumns = times == std::string::npos ? 0 : std::atoll(tiles.substr(times + 1).c_str());
+                }
             }
         }
         const std::vector<GridOrder> orders =

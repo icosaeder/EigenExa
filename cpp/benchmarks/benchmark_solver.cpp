@@ -8,7 +8,7 @@
  *                    [--magnitude M] [--order C|R] [--mf M] [--mb M] [--repeat R] [--check]
  *                    [--eigenvalues FILE] [--tol-residual T] [--tol-orthogonality T]
  *                    [--check-samples K] [--digest] [--log-timings] [--bandwidth] [--spectrum FAMILY]
- *                    [--bi2-round-mib M] [--half-bandwidth H]
+ *                    [--bi2-round-mib M] [--half-bandwidth H] [--tile RxC] [--bt-tiles W,RxC]
  *   benchmark_solver --dryrun [--processes P] [--threads T] [--memory-per-process GIB]
  *                    [--penta-eigensolver dc|bi2] [--n N] [--mf M] [--mb M] [--half-bandwidth H]
  *
@@ -35,6 +35,18 @@
  *   --order          process grid order; default C
  *   --mf, --mb       block sizes of reduction / back-transformation; default
  *                    PentaSolver::Options's (96, 128)
+ *   --tile           the reduction's trailing update in blocks of R x C local
+ *                    rows and columns (Options::reductionUpdateTileRows,
+ *                    reductionUpdateTileColumns; N6c4); default the
+ *                    library's (256x128)
+ *   --bt-tiles       the back-transformation's tiles: W columns of Z per tile
+ *                    of W = V^T Z, R x C of the update Z := Z + V W
+ *                    (Options::backTransformWTileColumns,
+ *                    backTransformUpdateTileRows, backTransformUpdateTileColumns;
+ *                    N6c4), e.g. 256,128x384 (W alone: the update's default);
+ *                    default the library's (256 KiB
+ *                    of W: 256 columns at --mb 128; 128x384). Both are
+ *                    reported in the summary (tile=, bt_tiles=; impl penta only)
  *   --repeat         number of timed solves (A is refilled before each); default 1
  *   --check          compute residual and orthogonality (support/Verification.hpp)
  *                    and fail if they exceed the tolerances; with LP64 libraries
@@ -134,6 +146,7 @@
  * solver (band plus the largest stage) and peak (all of them);
  * input_dependent=1 with bi2 (PentaSolver::MemoryEstimate::inputDependent).
  */
+#include "BackTransformation.hpp"
 #include "BuildDetails.hpp"
 #include "Digest.hpp"
 #include "EigenExa/Config.hpp"
@@ -141,6 +154,7 @@
 #include "KnownSpectrum.hpp"
 #include "Lapack.hpp"
 #include "Log.hpp"
+#include "PentadiagonalReduction.hpp"
 #include "ProcessGrid.hpp"
 #include "RawFile.hpp"
 #include "ResidentMemory.hpp"
@@ -191,6 +205,11 @@ private:
         int mForward = static_cast<int>(PentaSolver::Options{}.reductionBlockSize);
         int mBackward = static_cast<int>(PentaSolver::Options{}.backTransformBlockSize);
         int halfBandwidth = 0;  // --half-bandwidth; 0: the library's default
+        Index tileRows = 0;     // --tile; 0: the library's default
+        Index tileColumns = 0;
+        Index wTileColumns = 0;  // --bt-tiles; 0: the library's default
+        Index updateTileRows = 0;
+        Index updateTileColumns = 0;
         int repeat = 1;
         bool check = false;
         Index checkSamples = 0;  // 0: computed; otherwise estimated from this many random vectors
@@ -272,6 +291,27 @@ private:
             else if (arg == "--mb" && hasValue)
             {
                 o.mBackward = std::atoi(argv[++i]);
+            }
+            else if (arg == "--tile" && hasValue)
+            {
+                const std::string tile = argv[++i];
+                const std::size_t times = tile.find('x');
+                o.tileRows = std::strtoll(tile.substr(0, times).c_str(), nullptr, 10);
+                o.tileColumns = times == std::string::npos ? -1 : std::strtoll(tile.c_str() + times + 1, nullptr, 10);
+            }
+            else if (arg == "--bt-tiles" && hasValue)
+            {
+                const std::string tiles = argv[++i];
+                const std::size_t comma = tiles.find(',');
+                const std::size_t times = tiles.find('x');
+                o.wTileColumns = std::strtoll(tiles.substr(0, comma).c_str(), nullptr, 10);
+                // W alone keeps the update's default; a malformed update part gives -1, which PentaSolver rejects.
+                const bool given = comma != std::string::npos;
+                const bool update = given && times != std::string::npos && times > comma;
+                const Index fallback = given ? -1 : 0;  // none given: the default; malformed: rejected
+                o.updateTileRows =
+                    update ? std::strtoll(tiles.substr(comma + 1, times - comma - 1).c_str(), nullptr, 10) : fallback;
+                o.updateTileColumns = update ? std::strtoll(tiles.c_str() + times + 1, nullptr, 10) : fallback;
             }
             else if (arg == "--repeat" && hasValue)
             {
@@ -422,6 +462,11 @@ private:
         options.reductionBlockSize = o.mForward;
         options.backTransformBlockSize = o.mBackward;
         options.halfBandwidth = o.halfBandwidth;
+        options.reductionUpdateTileRows = o.tileRows;
+        options.reductionUpdateTileColumns = o.tileColumns;
+        options.backTransformWTileColumns = o.wTileColumns;
+        options.backTransformUpdateTileRows = o.updateTileRows;
+        options.backTransformUpdateTileColumns = o.updateTileColumns;
         options.gridOrder = EigenExa::ProcessGrid::orderFromLetter(o.order);
         options.pentaEigensolver = o.pentaEigensolver == "bi2" ? PentaSolver::PentaEigensolver::BisectAndInvIter
                                                               : PentaSolver::PentaEigensolver::DivideAndConquer;
@@ -884,6 +929,22 @@ public:
                         static_cast<unsigned long long>(o.seed), size, gridRows, gridCols, o.order,
                         omp_get_max_threads(), bestTime, sumTime / o.repeat, 1e-9 * nominalFlops / bestTime, peakRss,
                         residual, orthogonality);
+            if (o.impl == "penta")
+            {
+                // The tiles used: the options', or the library's defaults (0).
+                const Index wTile =
+                    o.wTileColumns != 0 ? o.wTileColumns : BackTransformation::wTileColumnsFor(o.mBackward);
+                std::printf(" tile=%lldx%lld bt_tiles=%lld,%lldx%lld",
+                            static_cast<long long>(o.tileRows != 0 ? o.tileRows
+                                                                   : PentadiagonalReduction::kTrailingRowBlock),
+                            static_cast<long long>(o.tileColumns != 0 ? o.tileColumns
+                                                                      : PentadiagonalReduction::kTrailingColumnBlock),
+                            static_cast<long long>(wTile),
+                            static_cast<long long>(o.updateTileRows != 0 ? o.updateTileRows
+                                                                         : BackTransformation::kUpdateTileRows),
+                            static_cast<long long>(o.updateTileColumns != 0 ? o.updateTileColumns
+                                                                            : BackTransformation::kUpdateTileColumns));
+            }
             if (o.bandwidth)
             {
                 std::printf(" bandwidth_gbs=%.3f", bandwidth);

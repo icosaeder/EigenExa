@@ -289,7 +289,8 @@ foreach(_config IN ITEMS "1;1" "4;1" "6;2")
         ENVIRONMENT "OMP_NUM_THREADS=${_threads};OMP_WAIT_POLICY=passive"
         TIMEOUT 900)
 endforeach()
-# The trailing update in blocks of 7 x 5 (--tile; N6c4): many blocks per column group at the test's sizes.
+# The trailing update in blocks of 7 x 5 (--tile) and the back-transformation in tiles of 5 columns of W and
+# 7 x 3 of the update (--bt-tiles; N6c4): many blocks and tiles at the test's sizes.
 foreach(_config IN ITEMS "4;1" "6;2")
     list(GET _config 0 _np)
     list(GET _config 1 _threads)
@@ -301,7 +302,8 @@ foreach(_config IN ITEMS "4;1" "6;2")
     math(EXPR _processors "${_np} * ${_threads}")
     add_test(NAME ${_name}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${_np}
-                     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_reduction_invariants> ${MPIEXEC_POSTFLAGS} --tile 7x5)
+                     ${MPIEXEC_PREFLAGS} $<TARGET_FILE:test_reduction_invariants> ${MPIEXEC_POSTFLAGS} --tile 7x5
+                     --bt-tiles 5,7x3)
     set_tests_properties(${_name} PROPERTIES
         PROCESSORS ${_processors}
         ENVIRONMENT "OMP_NUM_THREADS=${_threads};OMP_WAIT_POLICY=passive"
@@ -445,6 +447,8 @@ eigenexa_add_failure_test(penta_solver_half_bandwidth_bi2 test_penta_solver 2 2 
     "PentaSolver: half-bandwidth 5 not supported by BI2")
 eigenexa_add_failure_test(penta_solver_half_bandwidth_dc test_penta_solver 2 2 --half-bandwidth-dc
     "PentaSolver: half-bandwidth 4 with the divide-and-conquer, which takes 2 only")
+eigenexa_add_failure_test(penta_solver_negative_tile test_penta_solver 2 2 --negative-tile
+    "PentaSolver: tile sizes must be 0 \\(the default\\) or positive \\(.*, update 0 x -1\\)")
 eigenexa_add_failure_test(penta_solver_threads test_penta_solver 2 2 --threads
     "PentaSolver: all processes must run the same number of OpenMP threads \\(between 1 and 2 found\\)")
 # Options::logTimings: the INFO line with the stage times (rank 0 only).

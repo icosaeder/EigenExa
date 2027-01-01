@@ -75,6 +75,18 @@ PentaSolver::PentaSolver(MPI_Comm comm, const Options &options) :
                       std::to_string(m_options.backTransformBlockSize) + ")",
                   solverComm, 1);
     }
+    if (m_options.reductionUpdateTileRows < 0 || m_options.reductionUpdateTileColumns < 0 ||
+        m_options.backTransformWTileColumns < 0 || m_options.backTransformUpdateTileRows < 0 ||
+        m_options.backTransformUpdateTileColumns < 0)
+    {
+        Log::fail("PentaSolver: tile sizes must be 0 (the default) or positive (reduction's update " +
+                      std::to_string(m_options.reductionUpdateTileRows) + " x " +
+                      std::to_string(m_options.reductionUpdateTileColumns) + ", back-transformation's W " +
+                      std::to_string(m_options.backTransformWTileColumns) + ", update " +
+                      std::to_string(m_options.backTransformUpdateTileRows) + " x " +
+                      std::to_string(m_options.backTransformUpdateTileColumns) + ")",
+                  solverComm, 1);
+    }
     // The half-bandwidth: one the method supports (BI2's kernels; the D&C is written for pentadiagonal T).
     // The reduction block size needs no check: the reduction rounds it up to a multiple of h (D22 since N6b4;
     // with an odd one the reference computed wrong eigenpairs).
@@ -285,7 +297,8 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
     std::vector<double> d(static_cast<std::size_t>(n));
     std::vector<double> e(static_cast<std::size_t>(h * lde));
     {
-        PentadiagonalReduction reduction(*m_grid, n, m_options.reductionBlockSize, h, m_options.logTimings);
+        PentadiagonalReduction reduction(*m_grid, n, m_options.reductionBlockSize, h, m_options.logTimings, 0,
+                                         m_options.reductionUpdateTileRows, m_options.reductionUpdateTileColumns);
         reduction.reduce(a, lda, d.data(), e.data(), lde);
         m_timings.reductionParts = reduction.timings();
         if (m_options.logTimings)
@@ -354,7 +367,9 @@ void PentaSolver::solve(Index n, double *a, Index lda, double *w, double *z, Ind
 
     // Back-transformation: Z := Q Z, with the reflectors left in A and the
     // last part of e (normalised in place).
-    BackTransformation backTransformation(*m_grid, n, m_options.backTransformBlockSize, h, m_options.logTimings);
+    BackTransformation backTransformation(*m_grid, n, m_options.backTransformBlockSize, h, m_options.logTimings,
+                                          m_options.backTransformWTileColumns, m_options.backTransformUpdateTileRows,
+                                          m_options.backTransformUpdateTileColumns);
     backTransformation.apply(a, lda, &e[static_cast<std::size_t>((h - 1) * lde)], z, ldz);
     m_timings.backTransformationParts = backTransformation.timings();
     stageTimer.lap(m_timings.backTransformation);

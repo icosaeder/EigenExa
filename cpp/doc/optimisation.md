@@ -2940,6 +2940,71 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         once per row strip instead: k / (2 R)). Sandbox: the results equal
         the library's tiles bit for bit with the reference BLAS (rates not
         meaningful there).
+      - *Reviewed (Kon, 2026-12-31): OK. Committed.*
+      - Probe results (Kon, 2026-12-31; 4 processes of 2 threads; Varuna
+        pinned, MKL; the Mac with OpenBLAS), speed-up over the library's
+        tiles at m = 10000 / 12500 / 15000, max diff 0 for every tiling on
+        both:
+
+        | pass   | tiles   | Varuna             | Mac                |
+        |--------|---------|--------------------|--------------------|
+        | W      | 64      | 328 / 332 / 326 GF | 588 / 596 / 611 GF |
+        | W      | 128     | 1.15 / 1.14 / 1.16 | 1.05 / 1.02 / 1.02 |
+        | W      | 256     | 1.24 / 1.21 / 1.22 | 1.10 / 1.05 / 1.07 |
+        | W      | 512     | 0.79 / 0.80 / 0.82 | 1.10 / 1.05 / 1.05 |
+        | W      | 0       | 0.66 / 0.66 / 0.69 | 1.08 / 1.11 / 1.02 |
+        | update | 128x48  | 307 / 318 / 211 GF | 471 / 459 / 458 GF |
+        | update | 128x96  | 0.97 / 1.08 / 1.30 | 1.07 / 1.12 / 1.13 |
+        | update | 128x192 | 1.30 / 1.33 / 1.57 | 1.15 / 1.18 / 1.22 |
+        | update | 128x384 | 1.31 / 1.26 / 1.83 | 1.18 / 1.19 / 1.25 |
+        | update | 256x96  | 0.97 / 1.06 / 1.29 | 1.10 / 1.15 / 1.17 |
+        | update | 256x192 | 1.14 / 1.09 / 1.44 | 1.16 / 1.24 / 1.22 |
+        | update | 128x48c | 1.10 / 1.04 / 1.62 | 1.14 / 1.17 / 1.22 |
+        | update | 128x96c | 1.10 / 1.13 / 1.62 | 1.18 / 1.22 / 1.23 |
+        | update | 256x48c | 1.30 / 1.28 / 1.75 | 1.22 / 1.24 / 1.31 |
+
+        (GF: GFLOP/s of all processes, the base.) W: on Varuna the
+        largest tile whose W part (128 x C) fits the L2 wins, 256 (256
+        KiB); 512 (512 KiB) and one tile per thread fall back by a third;
+        the Mac is flat. The update: the library's tiles have the cliff of
+        the trailing update (318 -> 211 GFLOP/s from 12500 to 15000); wide
+        column strips remove it (128x384: 386 at 15000, 1.83 times), as
+        expected from V's traffic, k / (2 C) of Z's. 128x384 (the
+        library's order) and 256x48c are the best on both machines, within
+        a few % of each other.
+      - Decided (Kon, 2026-12-31): W's tiles by bytes (256 KiB, so 256
+        columns at k = 128, 128 at k = 256, where 256 columns would be the
+        512 KiB that fell back), the update's 128 x 384 in the library's
+        order; tunable; and options of `benchmark_solver` for later sweeps,
+        through public `Options` fields for both the back-transformation
+        and the trailing update (0: the library's).
+      - Done:
+        - `BackTransformation`: `kWTileBytes` (256 KiB) and
+          `wTileColumnsFor(blockSize)` (clamped as the block size) replace
+          `kWTileColumns` (64); `kUpdateTileColumns` 48 -> 384
+          (`kUpdateTileRows` stays 128); public, with the traffic and the
+          results; the constructor's `wTileColumns`, `updateTileRows`,
+          `updateTileColumns` (0: those; else positive, `Log::fail`). The
+          header's "bit for bit equal to the reference" now says why the
+          other tiles keep it with the BLAS tried.
+        - `PentaSolver::Options`: `reductionUpdateTileRows`,
+          `reductionUpdateTileColumns`, `backTransformWTileColumns`,
+          `backTransformUpdateTileRows`, `backTransformUpdateTileColumns`
+          (at the end of the struct; 0: the library's; negative fails in
+          the constructor, CTest `penta_solver_negative_tile`).
+        - `benchmark_solver --tile RxC`, `--bt-tiles W,RxC` (W alone keeps
+          the update's default); the RESULT line gets `tile=` and
+          `bt_tiles=` (impl penta), the tiles used.
+        - `test_reduction_invariants --bt-tiles W,RxC`; the CTests
+          `reduction_invariants.tile.*` also run the back-transformation in
+          tiles of 5 columns and 7 x 3 (at the test's sizes the defaults are
+          one tile; checked: a W loop skipping every second tile failed
+          `tile.np4` and passed `reduction_invariants.np4.threads1`).
+        - README (the options, the benchmark's), C++PORT.md (the API
+          sketch).
+        - Sandbox: the digests as before (n6c4b), also with tiles of 7 x 5
+          and 5, 7 x 3 through `benchmark_solver`; the CTests pass (175, in
+          two groups).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

@@ -165,7 +165,14 @@ Frobenius norm of A), with a Makefile (section 4).
   `bisectAndInvIterRoundBytes` (256 MiB; BI2 only: about the memory of a
   process's vectors in one round of its exchange; from n of about 262000
   on it means fewer vectors per round and more rounds, the results stay
-  the same).
+  the same),
+  `reductionUpdateTileRows`, `reductionUpdateTileColumns`,
+  `backTransformWTileColumns`, `backTransformUpdateTileRows`,
+  `backTransformUpdateTileColumns` (0: the library's tiles of the BLAS
+  calls, 256 x 128 for the reduction's trailing update, 256 KiB of W and
+  128 x 384 for the back-transformation, tuned for a core's L2 cache of
+  512 KiB, see optimisation.md N6c4; a CPU with another L2 may prefer
+  others; the results stay the same).
 - `lastTimings()`: wall-clock times of the stages of the last solve on this
   process (scaling, reduction, `pentaEigenproblem`, back-transformation,
   total; the reduction's parts in `reductionParts`: multiply, trailing,
@@ -542,6 +549,9 @@ D&C's deflation per level of merges, N4), `--spectrum FAMILY`
 tests' families, e.g. `cluster_1e-14`, `double`, `degenerate`,
 `all_scales`; adds the eigenvalue error against them),
 `--bi2-round-mib M` (`Options::bisectAndInvIterRoundBytes` in MiB),
+`--tile RxC` and `--bt-tiles W,RxC` (the tiles of the reduction's trailing
+update and of the back-transformation, `Options::reductionUpdateTile*`,
+`backTransform*Tile*`; reported as `tile=` and `bt_tiles=`),
 `--dryrun` (no solve: the memory estimate per process by part,
 `PentaSolver::memoryEstimate`; with `--processes P` and `--threads T` for
 another job than the run's own, and `--memory-per-process GIB` to check that

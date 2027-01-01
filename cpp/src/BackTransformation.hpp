@@ -30,13 +30,17 @@
  * reference): the BLAS calls have the reference's shapes (single
  * reflectors: ddot on the first localCols mod 8 columns, dgemv / dger on
  * groups of 8 columns, daxpy on the remainder; blocks: S in 16 x 16 tiles,
- * W in tiles of 64 columns, the update in tiles of 128 rows x 48 columns,
- * dtrsm on the rows of V split over the threads as in the reference). Every
- * tile is computed by one BLAS call, so apart from the dtrsm split the
- * result does not depend on the number of threads. Exception: for block
- * sizes not divisible by 16, the reference's last S tiles are one row and
- * column larger and read beyond V (undefined behaviour); here they end at
- * the block's size, so the results can differ at rounding level.
+ * dtrsm on the rows of V split over the threads as in the reference), but
+ * for the tiles of W and of the update, larger than the reference's 64
+ * columns and 128 x 48 since N6c4 (kWTileBytes, kUpdateTileRows): a
+ * dgemm's element is its own sum over k, so the tiles change no result
+ * with the BLAS tried (MKL, OpenBLAS, the reference BLAS;
+ * backtransform_probe). Every tile is computed by one BLAS call, so apart
+ * from the dtrsm split the result does not depend on the number of
+ * threads. Exception: for block sizes not divisible by 16, the reference's
+ * last S tiles are one row and column larger and read beyond V (undefined
+ * behaviour); here they end at the block's size, so the results can differ
+ * at rounding level.
  *
  * Fortran / reference names: n, nvec = n (mode 'A', D1), iblk =
  * halfBandwidth, m = blockSize, nx = singleReflectorCount(), v1 = the
@@ -50,6 +54,7 @@
 #include "SolverLayout.hpp"
 #include "Timer.hpp"
 
+#include <algorithm>
 #include <vector>
 
 namespace EigenExa
@@ -74,21 +79,64 @@ private:
     /// Tile size of S = -V^T V (the reference's blas_chunk1, blas_chunk2).
     static constexpr Index kSTile = 16;
 
-    /// Columns of Z per tile of W = V^T Z (the reference's blas_chunk3).
-    static constexpr Index kWTileColumns = 64;
-
-    /// Rows and columns of Z per tile of the update Z := Z + V W (chunk_m, chunk_n).
-    static constexpr Index kUpdateTileRows = 128;
-    static constexpr Index kUpdateTileColumns = 48;
-
     /// The rows of V per thread in V := V S^-1 are a multiple of this.
     static constexpr Index kSolveRowMultiple = 16;
 
+public:
+    /**
+     * Bytes of a tile of W = V^T Z (blockSize x columns): 256 KiB, so
+     * kWTileBytes / (8 blockSize) columns of Z per tile, 256 at the default
+     * block size 128 (N6c4; the reference's blas_chunk3 was 64 columns).
+     * Each tile reads all of V, so wider tiles read V less often (V's
+     * traffic blockSize / columns times Z's); but the BLAS keeps the tile of
+     * W in the core's L2 cache while it sums over the rows. On Varuna
+     * (i9-11900K, 512 KiB L2 per core; 4 processes of 2 threads, MKL;
+     * backtransform_probe) 256 columns (256 KiB) ran 1.21 to 1.24 times 64,
+     * 512 columns (512 KiB) and one tile per thread 0.66 to 0.82 times; on
+     * an Apple Silicon Mac (OpenBLAS) every width 1.02 to 1.11 times 64. The
+     * constructor's wTileColumns sets the columns (Options::backTransformWTileColumns).
+     */
+    static constexpr Index kWTileBytes = Index{256} << 10;
+
+    /**
+     * Rows of Z per tile of the update Z := Z + V W: 128 (the reference's
+     * chunk_m), with kUpdateTileColumns 384 (its chunk_n was 48; N6c4). The
+     * row tiles run fastest, so V is read once per strip of
+     * kUpdateTileColumns columns: its traffic blockSize / (2 x columns)
+     * times Z's reading and writing, 1.33 at 48 columns, 0.17 at 384. On
+     * Varuna (as kWTileBytes) 128 x 384 ran 1.26 to 1.83 times 128 x 48 at
+     * local sizes 10000 to 15000 (removing a drop from 318 to 211 GFLOP/s
+     * between 12500 and 15000), on the Mac 1.18 to 1.25 times; the best or
+     * within a few % of it on both. The constructor's updateTileRows,
+     * updateTileColumns set them (Options::backTransformUpdateTileRows,
+     * backTransformUpdateTileColumns).
+     */
+    static constexpr Index kUpdateTileRows = 128;
+
+    /// Columns of Z per tile of the update (see kUpdateTileRows).
+    static constexpr Index kUpdateTileColumns = 384;
+
+    /// The default columns of Z per tile of W for @p blockSize reflectors per block (clamped as the
+    /// constructor's; kWTileBytes).
+    static constexpr Index wTileColumnsFor(Index blockSize)
+    {
+        const Index block = std::clamp<Index>(blockSize, 1, kMaxBlockSize);
+        return std::max<Index>(kWTileBytes / (static_cast<Index>(sizeof(double)) * block), 1);
+    }
+
+private:
     const ProcessGrid &m_grid;
     SolverLayout m_layout;
     Index m_n = 0;
     Index m_blockSize = 1;
     Index m_halfBandwidth = 0;
+
+    /// Columns of Z per tile of W (wTileColumnsFor(m_blockSize) unless the constructor sets it).
+    Index m_wTileColumns = 1;
+
+    /// Rows and columns of Z per tile of the update (kUpdateTileRows, kUpdateTileColumns unless set).
+    Index m_updateTileRows = 1;
+    Index m_updateTileColumns = 1;
 
     /// One reflector, local rows (the reference's v1).
     std::vector<double> m_reflector;
@@ -193,8 +241,16 @@ public:
      * @param halfBandwidth Half-bandwidth of T (2 for the pentadiagonal T).
      * @param timed         Whether apply() measures the times of its parts
      *                      (timings(); Options::logTimings).
+     * @param wTileColumns  Columns of Z per tile of W: 0 (default)
+     *                      wTileColumnsFor(blockSize), else positive (N6c4;
+     *                      Options::backTransformWTileColumns, tests).
+     * @param updateTileRows  Rows of Z per tile of the update: 0 (default)
+     *                      kUpdateTileRows, else positive.
+     * @param updateTileColumns  Its columns: 0 (default)
+     *                      kUpdateTileColumns, else positive.
      */
-    BackTransformation(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth, bool timed);
+    BackTransformation(const ProcessGrid &grid, Index n, Index blockSize, Index halfBandwidth, bool timed,
+                       Index wTileColumns = 0, Index updateTileRows = 0, Index updateTileColumns = 0);
 
     /**
      * @brief The bytes this process's back-transformation of n x n matrices

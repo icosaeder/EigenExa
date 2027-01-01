@@ -184,6 +184,8 @@ public:
         Index reductionBlockSize        = 96;    // was m_forward (48; 96 since N6c4)
         Index backTransformBlockSize    = 128;   // was m_backward
         GridOrder gridOrder             = GridOrder::ColumnMajor;  // was 'C' (see D12)
+        // ... (since added: pentaEigensolver, halfBandwidth, logTimings,
+        // bisectAndInvIterRoundBytes, the BLAS tiles of N6c4)
     };
 
     PentaSolver(MPI_Comm comm, const Options &options);
