@@ -59,6 +59,13 @@
 // (one command line each; -DRETRACTION_CHECKS adds the check that every
 // interchange of the retraction leaves nothing outside the band)
 // Run: ./retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,8]
+//      ./retraction_count --band PATH [--seconds S]
+// --band (N6d1): instead of the checks and timings above, the double count's
+// time (ns per row and shift) and its 2x2 pivots and retractions per row on
+// the band in PATH (benchmark_band_reduction --dump-band: "EXABAND1", n and h
+// as int64, the diagonal, the h superdiagonals), at 8 shifts at (j + 1/2) / 8
+// of its spectrum (the ends by bisection with the count from Gershgorin's
+// interval).
 
 #include "BandKernels.hpp"
 
@@ -66,6 +73,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -1005,6 +1013,96 @@ static void timeCounts(Index n, int kind, bool doubleOnly)
                 static_cast<double>(statistics.retractions) / rows);
 }
 
+/// Reads a band written by benchmark_band_reduction --dump-band; n = 0 if the file is not one.
+static OwnedBand readBand(const std::string &path)
+{
+    OwnedBand t(0, 0);
+    std::FILE *file = std::fopen(path.c_str(), "rb");
+    if (file == nullptr)
+    {
+        return t;
+    }
+    char magic[8] = {};
+    std::int64_t header[2] = {};
+    if (std::fread(magic, 1, 8, file) == 8 && std::string(magic, 8) == "EXABAND1" &&
+        std::fread(header, sizeof(std::int64_t), 2, file) == 2 && header[0] > 0 && header[1] > 0)
+    {
+        OwnedBand band(header[0], static_cast<int>(header[1]));
+        bool complete = std::fread(band.d.data(), sizeof(double), band.d.size(), file) == band.d.size();
+        for (std::vector<double> &part : band.o)
+        {
+            complete = complete && std::fread(part.data(), sizeof(double), part.size(), file) == part.size();
+        }
+        if (complete)
+        {
+            t = std::move(band);
+        }
+    }
+    std::fclose(file);
+    return t;
+}
+
+/// The point in [low, high] where the count passes @p target (the first x with count(x) > target), by bisection.
+template <int H>
+static double countBoundary(const SymmetricBand<H> &band, double low, double high, Index target)
+{
+    for (int step = 0; step < 60; ++step)
+    {
+        const double middle = low + 0.5 * (high - low);
+        (RetractionCount<H>::template count<double>(band, middle) > target ? high : low) = middle;
+    }
+    return high;
+}
+
+/// --band: the double count on @p t (see the file comment).
+template <int H>
+static void timeBand(const OwnedBand &t)
+{
+    const SymmetricBand<H> band = t.view<H>();
+    double low = 1e300;
+    double high = -1e300;
+    for (Index i = 0; i < t.n; ++i)
+    {
+        double radius = 0.0;
+        for (int k = 1; k <= H; ++k)
+        {
+            radius += std::abs(t.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)]);
+            if (i >= k)
+            {
+                radius += std::abs(t.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i - k)]);
+            }
+        }
+        low = std::min(low, t.d[static_cast<std::size_t>(i)] - radius);
+        high = std::max(high, t.d[static_cast<std::size_t>(i)] + radius);
+    }
+    const double lambdaMin = countBoundary(band, low, high, 0);
+    const double lambdaMax = countBoundary(band, low, high, t.n - 1);
+    std::array<double, 8> xs{};
+    for (std::size_t s = 0, end = xs.size(); s < end; ++s)
+    {
+        xs[s] = lambdaMin + (static_cast<double>(s) + 0.5) / static_cast<double>(end) * (lambdaMax - lambdaMin);
+    }
+    Statistics statistics;
+    for (const double x : xs)
+    {
+        RetractionCount<H>::template count<double>(band, x, &statistics);
+    }
+    const double seconds = timePerCall([&] {
+        Index sum = 0;
+        for (const double x : xs)
+        {
+            sum += RetractionCount<H>::template count<double>(band, x);
+        }
+        g_sink = sum;
+    });
+    const double rows = static_cast<double>(t.n) * static_cast<double>(xs.size());
+    std::printf("band n = %ld, H = %d, spectrum [%.6g, %.6g] (Gershgorin [%.6g, %.6g]): double %.1f ns per row and "
+                "shift; per row 2x2 %.3f, retractions %.3f, interchanges %.3f\n",
+                static_cast<long>(t.n), H, lambdaMin, lambdaMax, low, high, seconds / rows * 1e9,
+                static_cast<double>(statistics.twos) / rows, static_cast<double>(statistics.retractions) / rows,
+                static_cast<double>(statistics.interchanges) / rows);
+}
+
 // --------------------------------------------------------------------------
 
 using Heights = std::integer_sequence<int, 2, 3, 4, 6, 8, 12, 16, 24, 32>;
@@ -1060,10 +1158,28 @@ static void runAll(bool quick, Index large, std::integer_sequence<int, Hs...>)
     (timeOne(std::integral_constant<int, Hs>{}), ...);
 }
 
+/// --band: timeBand for the band's H, if it is one of Heights.
+template <int... Hs>
+static bool runBand(const OwnedBand &t, std::integer_sequence<int, Hs...>)
+{
+    bool done = false;
+    auto one = [&](auto hc) {
+        constexpr int H = decltype(hc)::value;
+        if (t.h == H)
+        {
+            timeBand<H>(t);
+            done = true;
+        }
+    };
+    (one(std::integral_constant<int, Hs>{}), ...);
+    return done;
+}
+
 int main(int argc, char **argv)
 {
     bool quick = false;
     Index large = 0;
+    std::string bandPath;
     for (int i = 1; i < argc; ++i)
     {
         const std::string argument = argv[i];
@@ -1074,6 +1190,10 @@ int main(int argc, char **argv)
         else if (argument == "--large" && i + 1 < argc)
         {
             large = std::atol(argv[++i]);
+        }
+        else if (argument == "--band" && i + 1 < argc)
+        {
+            bandPath = argv[++i];
         }
         else if (argument == "--seconds" && i + 1 < argc)
         {
@@ -1097,7 +1217,8 @@ int main(int argc, char **argv)
         }
         else
         {
-            std::fprintf(stderr, "usage: retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,...]\n");
+            std::fprintf(stderr, "usage: retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,...]\n"
+                                 "       retraction_count --band PATH [--seconds S]\n");
             return 2;
         }
     }
@@ -1105,6 +1226,22 @@ int main(int argc, char **argv)
     {
         std::fprintf(stderr, "double-double or quad-double arithmetic is broken (fast-math or contraction?)\n");
         return 2;
+    }
+    if (!bandPath.empty())
+    {
+        const OwnedBand t = readBand(bandPath);
+        if (t.n == 0)
+        {
+            std::fprintf(stderr, "retraction_count: %s is not a band of benchmark_band_reduction --dump-band\n",
+                         bandPath.c_str());
+            return 2;
+        }
+        if (!runBand(t, Heights{}))
+        {
+            std::fprintf(stderr, "retraction_count: H = %d is not one of the probe's\n", t.h);
+            return 2;
+        }
+        return 0;
     }
     runAll(quick, large, Heights{});
     return g_failures == 0 ? 0 : 1;

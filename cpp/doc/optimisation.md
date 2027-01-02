@@ -2747,7 +2747,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
       interest; it may pay for an ultimate n = 1000000), and a faster
       accuracy check (rarely repeated; the sampled check covers the
       routine runs).
-    - **N6c4** *(in progress)*: why the trailing update and the
+    - **N6c4** *(done)*: why the trailing update and the
       back-transformation lose their BLAS rate with n (Kon: the high
       priority; at n = 575000 h = 8 the projection gives them about 58 %
       of the solve, BI2 about 8 %).
@@ -3005,6 +3005,120 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         - Sandbox: the digests as before (n6c4b), also with tiles of 7 x 5
           and 5, 7 x 3 through `benchmark_solver`; the CTests pass (175, in
           two groups).
+      - *Reviewed (Kon, 2027-01-01): OK, all tests pass on both platforms.
+        Committed.*
+      - The whole solver on Varuna (Kon, 2027-01-01; `benchmark_solver
+        --log-timings`, 4 processes of 2 threads, 2 x 2, pinned; BI2, h =
+        4, mf = 96; one solve each, the old tiles in the same build with
+        `--tile 96x32 --bt-tiles 64,128x48`):
+
+        | n     | tiles | total   | reduction (trailing)         | back-transformation (products, update) | BI2     |
+        |-------|-------|---------|------------------------------|----------------------------------------|---------|
+        | 20000 | old   | 267.1 s | 100.9 s (21.9 s, 244 GF)     | 50.7 s (25.1, 24.7), 315 GF            | 115.5 s |
+        | 20000 | new   | 250.6 s | 92.6 s (13.6 s, 391 GF)      | 42.9 s (21.1, 20.7), 373 GF            | 115.0 s |
+        | 30000 | old   | 831.4 s | 366.8 s (110.2 s, 163 GF)    | 205.8 s (85.3, 116.0), 262 GF          | 258.7 s |
+        | 30000 | new   | 727.2 s | 320.9 s (64.4 s, 279 GF)     | 146.0 s (70.0, 73.8), 370 GF           | 260.2 s |
+
+        (GF: GFLOP/s.) The solve 6.2 % faster at 20000, 12.5 % at 30000
+        (-104 s: trailing -46, products -15, update -42): the gain grows
+        with n, as the drops the tiles remove. The back-transformation
+        now holds its rate (373 -> 370 GFLOP/s from 20000 to 30000; before
+        315 -> 262). Against N6c2 (mf 48, the old tiles) at h = 4: 265.0 ->
+        250.6 s and 828.9 -> 727.2 s (-12.3 %). With the old tiles mf = 96
+        did not pay (trailing 110.2 against N6c2's 110.5 s at 30000): the
+        vectors' traffic bounded the small blocks.
+      - The choice of h (N6c3) does not change: it weighs the multiply and
+        the panel against BI2, and the tiles change neither; the trailing
+        update and the back-transformation cost the same for every h.
+      - Where the time goes now (n = 30000, h = 4): the reduction 44 %
+        (its multiply 240 s, 33 % of the solve, at 37.5 GB/s, Varuna's
+        memory bandwidth), BI2 36 % (bisection 165 s, vectors 93 s), the
+        back-transformation 20 %.
+    - **N6d**: BI2's bisection (Kon, 2027-01-02: the next step, as it
+      applies to every n; at n = 30000, h = 4 the bisection is 23 % of the
+      solve, and its cost per doubling of h is what holds h at 8 for the
+      target). The analysis (2027-01-01):
+      - Bisection time = (counts per eigenvalue) x n eigenvalues x n rows
+        per count x (time per row at h) / threads.
+      - Counts per eigenvalue: about 53 - log2(n). A simulation of
+        `bisectRange`'s tree (its midpoints, final width 2 eps ||B||,
+        splits; an exact count on a semicircle spectrum as the test
+        matrix's, the Gershgorin interval 1 to 4 times the spectral radius)
+        gives 37 to 39 at n = 20000, the 4 processes within 1 %: the first
+        log2(n) levels are shared, the rest, about 38, are one bit per
+        count.
+      - Time per row on Varuna, from N6c2's bisection times (8 threads)
+        and those counts: 18, 39, 100, 246 ns at h = 2, 4, 8, 16 (the
+        same at n = 20000 and 30000); against the count's 1/2 h^2 to 3
+        h^2 flops per row, well below 1 flop per cycle, and growing as
+        about h^1.3: each row's fixed work dominates (the pivot test, up
+        to h divisions, the window's indexing), scalar and in one chain of
+        dependences.
+      - `retraction_count --large 20000` on Varuna (Kon, 2027-01-02; icpx
+        -O3 -xHost -fp-model=precise -ffp-contract=off, one thread): all
+        checks pass; double, normal bands, n = 20000: 13.7, 21.4, 39.8,
+        100.3 ns per row at h = 2, 4, 8, 16 (outer bands 1.0 to 1.4 times
+        that from h = 4 on), 0.12 to 0.17 2x2 pivots per row, 0.0 to 0.57
+        retractions. So the solver's counts take 1.3, 1.8, 2.5, 2.5 times
+        the probe's at the same h: something the solver adds (build flags,
+        e.g. `EIGENEXA_ARCH`; the reduced band's structure; all threads
+        busy; ...).
+      - Plan (Kon, 2027-01-02):
+        - **N6d1**: measure. Why the solver's count costs 1.3 to 2.5 times
+          the probe's: `benchmark_band_reduction --count-shifts S` times
+          the library's count (the solver's build) on the reduced band and
+          on a random band of the same n and h, one thread alone and all
+          threads of all processes at once; `--dump-band` writes the
+          reduced band for `retraction_count --band`, which gives its 2x2
+          pivots and retractions per row.
+        - **N6d2**: a faster count with the same results: interleaved
+          counts (one thread advances 2 to 4 independent counts in one
+          loop, each at its own row, overlapping their chains of
+          dependences; every level of the tree has many open midpoints),
+          and the inner loops specialised for the full length h (unrolled).
+          Every count does the same operations as now, so the brackets, the
+          digests and L5 stay. Prototyped in `retraction_count`, measured
+          on Varuna, then ported.
+        - **N6d3**: fewer counts (Kon: digests and the grouping's input may
+          change): once an interval isolates one eigenvalue, a safeguarded
+          secant iteration (Brent-like) on the determinant (the product of
+          the count's pivots, a by-product of the count) instead of the
+          remaining bisection steps; every evaluation a count, so the
+          bracket stays certified; two final counts at the estimate +- eps
+          ||B|| for the 2 eps ||B|| bracket the grouping needs; a function
+          of T and the position only (L5). Perhaps 38 -> 15 to 20 counts
+          per eigenvalue. The design in detail before the code.
+      - If N6d2 and N6d3 make the bisection about 4 times cheaper, the
+        break-even sizes of N6c3 fall (they scale with BI2's extra cost of
+        the larger h, about two thirds of it the bisection): h 4 -> 8 from
+        about 97000 to about 45000, 8 -> 16 toward about 500000 (h = 16
+        then pays at 575000 only with a faster multiply at h = 16, the
+        four-vector kernel).
+    - **N6d1** *(in progress)*: why the solver's count costs 1.3 to 2.5
+      times the probe's.
+      - `benchmark_band_reduction --count-shifts S`: after the reductions
+        of each h (those BI2 supports), the library's count
+        (`BandDispatch::count<double>`, the solver's build) on the reduced
+        T and on a random band of the same n and h (uniform in [-1, 1)),
+        at S shifts at (j + 1/2) / S of the band's spectrum (its ends by
+        bisection with the count from Gershgorin's interval), after one
+        untimed pass: "alone" (rank 0, one thread, the others waiting) and
+        "all" (every thread of every process at once, BI2's load), ns per
+        row and count; lines `COUNT ... arch= contract= alone_ns= all_ns=`
+        (the build's `EIGENEXA_ARCH` and contraction). Its CTest runs with
+        `--count-shifts 4`. `--dump-band PATH`: rank 0 writes T to
+        PATH.h<h> ("EXABAND1", n and h as int64, the diagonal, the h
+        superdiagonals).
+      - `retraction_count --band PATH`: the probe's double count on that
+        band at 8 shifts across its spectrum, ns per row, and its 2x2
+        pivots, retractions and interchanges per row.
+      - Sandbox, n = 2000 on 1 x 2 (GCC, arch none): at h = 8 the reduced
+        T costs 1.39 times the random band alone (53.3 against 38.3 ns per
+        row), the probe on the dumped T the same (53.6): 0.70 retractions
+        and 0.21 interchanges per row, 0.18 2x2 pivots, the profile of
+        R2's "outer" bands (0.69 retractions at h = 8) rather than the
+        normal ones (0.23). The reduced band's structure is one part of
+        the gap; the build and the load are for Varuna to tell.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
