@@ -59,13 +59,21 @@
 // (one command line each; -DRETRACTION_CHECKS adds the check that every
 // interchange of the retraction leaves nothing outside the band)
 // Run: ./retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,8]
-//      ./retraction_count --band PATH [--seconds S]
+//      ./retraction_count --band PATH [--seconds S] [--bisect | --bisect-sample K]
 // --band (N6d1): instead of the checks and timings above, the double count's
 // time (ns per row and shift) and its 2x2 pivots and retractions per row on
 // the band in PATH (benchmark_band_reduction --dump-band: "EXABAND1", n and h
 // as int64, the diagonal, the h superdiagonals), at 8 shifts at (j + 1/2) / 8
 // of its spectrum (the ends by bisection with the count from Gershgorin's
-// interval).
+// interval). --bisect adds BI2's bisection of all its eigenvalues as
+// BisectAndInvIter::bisectRange does it (one block, the same starting
+// interval, midpoints, final width 2 eps ||B|| and splits; one thread),
+// range by range of 4 contiguous ranges of positions (as BI2 on 4
+// processes): the counts per eigenvalue, their time per row, that time at
+// the deepest levels (the last 8, the shifts within a few hundred eps ||B||
+// of an eigenvalue) and at the others, and each range's time per count.
+// --bisect-sample K: K positions spread over each range, each bisected on its
+// own (53 counts each, the top levels not shared), for large n.
 
 #include "BandKernels.hpp"
 
@@ -76,6 +84,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <random>
 #include <string>
 #include <utility>
@@ -1158,9 +1167,145 @@ static void runAll(bool quick, Index large, std::integer_sequence<int, Hs...>)
     (timeOne(std::integral_constant<int, Hs>{}), ...);
 }
 
-/// --band: timeBand for the band's H, if it is one of Heights.
+/// Positions split into this many contiguous ranges by --bisect, as BI2 splits them over 4 processes.
+static constexpr Index kBisectRanges = 4;
+
+/// --bisect: BI2's bisection tree on @p t (BisectAndInvIter::bisectRange for one block, range by range); with
+/// @p sample > 0 instead @p sample positions spread over each range, each bisected on its own.
+template <int H>
+static void bisectBand(const OwnedBand &t, Index sample)
+{
+    const SymmetricBand<H> band = t.view<H>();
+    const double eps = std::numeric_limits<double>::epsilon();
+    // BisectAndInvIter::startInterval: Gershgorin's interval (the row's couplings in the library's order), widened
+    // by 2 n eps ||B||, at least by the smallest normal double.
+    double low = 1e300;
+    double high = -1e300;
+    for (Index i = 0; i < t.n; ++i)
+    {
+        double radius = 0.0;
+        for (int k = 1; k <= H; ++k)
+        {
+            radius += std::abs(t.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i)]);
+        }
+        for (int k = 1; k <= H; ++k)
+        {
+            if (i >= k)
+            {
+                radius += std::abs(t.o[static_cast<std::size_t>(k - 1)][static_cast<std::size_t>(i - k)]);
+            }
+        }
+        low = std::min(low, t.d[static_cast<std::size_t>(i)] - radius);
+        high = std::max(high, t.d[static_cast<std::size_t>(i)] + radius);
+    }
+    const double norm = std::max(std::abs(low), std::abs(high));
+    const double widen = std::max(2.0 * static_cast<double>(t.n) * eps * norm, std::numeric_limits<double>::min());
+    low -= widen;
+    high += widen;
+    const double width = 2.0 * eps * norm;
+
+    struct Branch
+    {
+        Index first, end;
+        double low, high;
+    };
+    struct Cost
+    {
+        Index counts = 0;
+        double seconds = 0.0;
+    };
+    const double rows = static_cast<double>(t.n);
+    const auto nsPerRow = [&](const Cost &cost) {
+        return cost.counts > 0 ? cost.seconds / (rows * static_cast<double>(cost.counts)) * 1e9 : 0.0;
+    };
+    std::vector<Cost> levels;  // all ranges together, per level
+    std::vector<Cost> ranges(static_cast<std::size_t>(kBisectRanges));
+    for (Index range = 0; range < kBisectRanges; ++range)
+    {
+        const Index rangeFirst = t.n * range / kBisectRanges;
+        const Index rangeEnd = t.n * (range + 1) / kBisectRanges;
+        std::vector<Branch> level;
+        if (sample == 0)
+        {
+            level.push_back({rangeFirst, rangeEnd, low, high});
+        }
+        for (Index j = 0; j < sample && sample > 0; ++j)
+        {
+            const Index position = rangeFirst + (rangeEnd - rangeFirst) * j / sample;
+            level.push_back({position, position + 1, low, high});
+        }
+        std::vector<Branch> next;
+        for (std::size_t depth = 0; !level.empty(); ++depth)
+        {
+            if (levels.size() <= depth)
+            {
+                levels.emplace_back();
+            }
+            next.clear();
+            for (const Branch &branch : level)
+            {
+                const double middle = branch.low + 0.5 * (branch.high - branch.low);
+                if (!(branch.high - branch.low > width && branch.low < middle && middle < branch.high))
+                {
+                    continue;
+                }
+                const auto start = std::chrono::steady_clock::now();
+                const Index below = RetractionCount<H>::template count<double>(band, middle);
+                const double seconds =
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+                levels[depth].counts += 1;
+                levels[depth].seconds += seconds;
+                ranges[static_cast<std::size_t>(range)].counts += 1;
+                ranges[static_cast<std::size_t>(range)].seconds += seconds;
+                const Index split = std::clamp(below, branch.first, branch.end);
+                if (branch.first < split)
+                {
+                    next.push_back({branch.first, split, branch.low, middle});
+                }
+                if (split < branch.end)
+                {
+                    next.push_back({split, branch.end, middle, branch.high});
+                }
+            }
+            level.swap(next);
+        }
+    }
+    Cost total;
+    Cost deep;  // the last 8 levels with counts: the shifts within a few hundred eps ||B|| of an eigenvalue
+    for (std::size_t k = 0; k < levels.size(); ++k)
+    {
+        total.counts += levels[k].counts;
+        total.seconds += levels[k].seconds;
+        if (k + 9 >= levels.size())
+        {
+            deep.counts += levels[k].counts;
+            deep.seconds += levels[k].seconds;
+        }
+    }
+    const Cost shallow{total.counts - deep.counts, total.seconds - deep.seconds};
+    const double eigenvalues = sample > 0 ? static_cast<double>(sample * kBisectRanges) : rows;
+    std::printf("bisect n = %ld, H = %d%s: %.1f counts per eigenvalue (%zu levels), %.1f ns per row and count; the "
+                "last 8 levels %.1f, the others %.1f\n",
+                static_cast<long>(t.n), H, sample > 0 ? " (sampled, each position on its own)" : "",
+                static_cast<double>(total.counts) / eigenvalues, levels.size(), nsPerRow(total), nsPerRow(deep),
+                nsPerRow(shallow));
+    // The ranges' shares: their ns per row and count (their counts differ by about 1 % in the full tree).
+    double slowest = 0.0;
+    double sum = 0.0;
+    std::printf("  %ld ranges of positions (as BI2 on %ld processes), ns per row and count:",
+                static_cast<long>(kBisectRanges), static_cast<long>(kBisectRanges));
+    for (const Cost &cost : ranges)
+    {
+        std::printf(" %.1f", nsPerRow(cost));
+        slowest = std::max(slowest, nsPerRow(cost));
+        sum += nsPerRow(cost);
+    }
+    std::printf("; the slowest %.2f times the mean\n", slowest / (sum / static_cast<double>(kBisectRanges)));
+}
+
+/// --band: timeBand (and bisectBand with --bisect) for the band's H, if it is one of Heights.
 template <int... Hs>
-static bool runBand(const OwnedBand &t, std::integer_sequence<int, Hs...>)
+static bool runBand(const OwnedBand &t, bool bisect, Index sample, std::integer_sequence<int, Hs...>)
 {
     bool done = false;
     auto one = [&](auto hc) {
@@ -1168,6 +1313,10 @@ static bool runBand(const OwnedBand &t, std::integer_sequence<int, Hs...>)
         if (t.h == H)
         {
             timeBand<H>(t);
+            if (bisect)
+            {
+                bisectBand<H>(t, sample);
+            }
             done = true;
         }
     };
@@ -1180,6 +1329,8 @@ int main(int argc, char **argv)
     bool quick = false;
     Index large = 0;
     std::string bandPath;
+    bool bisect = false;
+    Index sample = 0;
     for (int i = 1; i < argc; ++i)
     {
         const std::string argument = argv[i];
@@ -1194,6 +1345,15 @@ int main(int argc, char **argv)
         else if (argument == "--band" && i + 1 < argc)
         {
             bandPath = argv[++i];
+        }
+        else if (argument == "--bisect")
+        {
+            bisect = true;
+        }
+        else if (argument == "--bisect-sample" && i + 1 < argc)
+        {
+            bisect = true;
+            sample = std::atol(argv[++i]);
         }
         else if (argument == "--seconds" && i + 1 < argc)
         {
@@ -1218,7 +1378,7 @@ int main(int argc, char **argv)
         else
         {
             std::fprintf(stderr, "usage: retraction_count [--quick] [--large N] [--seconds S] [--heights 2,4,...]\n"
-                                 "       retraction_count --band PATH [--seconds S]\n");
+                                 "       retraction_count --band PATH [--seconds S] [--bisect | --bisect-sample K]\n");
             return 2;
         }
     }
@@ -1236,7 +1396,7 @@ int main(int argc, char **argv)
                          bandPath.c_str());
             return 2;
         }
-        if (!runBand(t, Heights{}))
+        if (!runBand(t, bisect, sample, Heights{}))
         {
             std::fprintf(stderr, "retraction_count: H = %d is not one of the probe's\n", t.h);
             return 2;

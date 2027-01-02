@@ -3119,6 +3119,48 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         R2's "outer" bands (0.69 retractions at h = 8) rather than the
         normal ones (0.23). The reduced band's structure is one part of
         the gap; the build and the load are for Varuna to tell.
+      - *Reviewed (Kon, 2027-01-02): OK.* Varuna (Kon, 2027-01-02; n =
+        20000, 4 processes of 2 threads, pinned; `arch=native`,
+        contraction on), ns per row and count:
+
+        | h  | solver (N6c2, estimated) | library, reduced T, all threads (alone) | library, random band | probe, reduced T |
+        |----|--------------------------|-----------------------------------------|----------------------|------------------|
+        | 2  | 18                       | 15.5 (15.4)                             | 14.9                 | 13.5             |
+        | 4  | 39                       | 30.2 (29.8)                             | 24.3                 | 25.3             |
+        | 8  | 100                      | 67.9 (67.9)                             | 46.6                 | 55.6             |
+        | 16 | 246                      | 171.8 (153.8)                           | 105.2                | 150.3            |
+
+        Not the build (the library 1.02 to 1.22 times the probe, which
+        has no contraction) and not the load (all threads at once as one
+        alone, 1.12 at h = 16). The reduced T: 1.0 to 1.6 times the random
+        band, from its retractions (per row 0.22, 0.70, 1.60 at h = 4, 8,
+        16; 2x2 pivots 0.18 at every h). Left: the solver 1.16, 1.27,
+        1.47, 1.43 times the library's count on the same T.
+      - `retraction_count --band PATH --bisect` (and `--bisect-sample K`
+        for large n: K positions spread over each range, each bisected on
+        its own): BI2's bisection tree replayed on the band, one thread,
+        range by range of 4 contiguous ranges of positions as BI2 on 4
+        processes. Sandbox, the dumped T of n = 2000: 42.2 counts per
+        eigenvalue (the simulation: 42.4); the deepest levels (shifts
+        within a few hundred eps ||B|| of an eigenvalue) cost as the
+        others; but the ranges do not: at h = 8 43, 76, 76, 44 ns per row
+        and count (the middle of the spectrum needs more 2x2 pivots and
+        retractions than its ends), the slowest range 1.28 times the
+        mean, and BI2 waits for the slowest process (the allgather); at h
+        = 2 1.04. The sampled mode gives the same (44, 75, 75, 45 with 50
+        positions per range).
+      - So the rest of the gap is probably the load imbalance of BI2's
+        bisection over the processes: the positions are split into equal
+        contiguous ranges, but a count costs up to 1.8 times as much in
+        the middle of the spectrum. To be confirmed on Varuna's T of n =
+        20000 with `--bisect-sample`. The remedy keeps the results bit for
+        bit (a bracket depends on T and its position only, not on the
+        process that bisects it): more, smaller contiguous chunks of
+        positions, dealt round-robin to the processes, each process
+        bisecting its chunks (the shared top levels repeated per chunk:
+        about log2(n) counts per chunk, 0.1 % with 64 chunks at n =
+        20000), the brackets gathered and put in order. It belongs to N6d2
+        (faster, the same results), as its first and cheapest part.
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:
