@@ -3094,7 +3094,7 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         about 97000 to about 45000, 8 -> 16 toward about 500000 (h = 16
         then pays at 575000 only with a faster multiply at h = 16, the
         four-vector kernel).
-    - **N6d1** *(in progress)*: why the solver's count costs 1.3 to 2.5
+    - **N6d1** *(done)*: why the solver's count costs 1.3 to 2.5
       times the probe's.
       - `benchmark_band_reduction --count-shifts S`: after the reductions
         of each h (those BI2 supports), the library's count
@@ -3161,6 +3161,54 @@ of the reduction), then whatever A0.3 shows for C4, C8, C10.
         about log2(n) counts per chunk, 0.1 % with 64 chunks at n =
         20000), the brackets gathered and put in order. It belongs to N6d2
         (faster, the same results), as its first and cheapest part.
+      - Confirmed on Varuna (Kon, 2027-01-02; `retraction_count --band
+        /tmp/band20k.h<h> --bisect-sample 100`, the reduced T of n =
+        20000): ns per row and count in the 4 ranges
+
+        | h  | ranges                    | slowest / mean | the bisection's mean |
+        |----|---------------------------|----------------|----------------------|
+        | 2  | 12.5, 15.5, 15.5, 12.5    | 1.11           | 14.0                 |
+        | 4  | 22.3, 34.6, 34.6, 22.5    | 1.21           | 28.5                 |
+        | 8  | 42.4, 79.7, 80.4, 42.9    | 1.31           | 61.4                 |
+        | 16 | 111.6, 219.9, 220.2, 112.7 | 1.33          | 166.0                |
+
+        The middle of the spectrum costs 1.2 to 2.0 times its ends per
+        count; the deepest levels as the others (h = 8: 61.1 against 61.4).
+      - The gap explained: the slowest range times the library's count
+        against the probe's on the same T (1.15, 1.19, 1.22, 1.14) gives
+        17.8, 41.2, 98, 251 ns per row, the solver's 18, 39, 100, 246. So
+        the solver's count is the library's count on the reduced T, in
+        the slowest process. Three factors: the reduced T's retractions
+        (1.0 to 1.6 times a random band), the imbalance of the ranges
+        (1.11 to 1.33), and the library's count against the probe's
+        (1.14 to 1.22, with contraction against without: for N6d2's
+        kernel work).
+    - **N6d2a** *(in progress)*: the bisection balanced over the
+      processes, the same results. Decided (Kon, 2027-01-02): chunks dealt
+      in snake order, 16 per process.
+      - `BisectAndInvIter::bisect`: the positions in C =
+        `bisectChunkCount(n, p)` = min(n, `kBisectChunksPerProcess` p)
+        contiguous chunks (`kBisectChunksPerProcess` = 16; one chunk on one
+        process), chunk c holding n c / C .. n (c + 1) / C - 1, dealt by
+        `bisectChunkOwner(c, p)`: round r = c / p, process c mod p in even
+        rounds, p - 1 - c mod p in odd ones (so that a cost that rises or
+        falls within a round cancels over two); each process's chunks
+        packed in their order, gathered (allgatherv in rank order) and put
+        in the order of the positions.
+      - `bisectChunks(chunks, lower, upper)` (was `bisectRange`, which
+        remains for one range, the tests' process alone): the roots of all
+        chunks and blocks at once, level by level as before, the threads
+        over all open midpoints; `Branch::base` places a branch's
+        brackets.
+      - The brackets as before, bit for bit (a function of T and the
+        position): check 6 of `test_bisect_and_inv_iter` (all processes
+        against one process alone) and the sandbox's digests.
+      - Memory: the gather's buffers (2 n doubles) exist only in
+        `bisect`, before BI2's per-thread arrays and the rounds' buffers,
+        which are larger; `workspaceBytes` unchanged (its comment says
+        so).
+      - Sandbox: the digests as before (n6c4b); the CTests pass (170, in
+        two groups; `memory_estimate` not run, unchanged).
     - **N6a4**: the payoff curve from N6a1 to N6a3, at S13d's sizes and
       at 50000; Kon decides whether N6b goes ahead and for which h.
     N6b, only if N6a holds, each step with h = 2 bit for bit as before:

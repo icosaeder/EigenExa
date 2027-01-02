@@ -73,10 +73,16 @@
  * processes and threads (the property of decision L5): the splitting is a
  * function of T, the midpoints follow from the block's starting interval by
  * the same operations, and count(x) is a function of x. The positions are
- * split into contiguous ranges over the processes; each process bisects
- * the tree of its range level by level, its threads over the midpoints of a
- * level (all blocks at once); the brackets of all n positions are gathered
- * on every process. (Up to N6b2c R3b the midpoints of a block were counted
+ * split into kBisectChunksPerProcess p contiguous chunks (N6d2a; one chunk on
+ * one process), dealt to the processes in snake order (round r = c / p of
+ * chunk c: process c mod p in even rounds, p - 1 - c mod p in odd ones), so
+ * that every process bisects parts of the whole spectrum: a count costs up
+ * to twice as much in its middle as at its ends (N6d1), and equal contiguous
+ * ranges left the middle processes 1.1 to 1.3 times the mean. Each process
+ * bisects the trees of its chunks level by level, its threads over the
+ * midpoints of a level (all chunks and blocks at once); the brackets of all
+ * n positions are gathered on every process and put in the order of the
+ * positions. (Up to N6b2c R3b the midpoints of a block were counted
  * 8 at a time by a batched count, S12b, which the retraction count, whose
  * pivots depend on the shift, does not have.)
  *
@@ -605,31 +611,64 @@ protected:
     /// The width at which a bracket is final: 2 eps ||B||.
     static double bracketWidth(double norm);
 
-    /// An interval of the bisection tree (S12a): it holds the indices first .. end - 1 of block `block`.
+    /// An interval of the bisection tree (S12a): it holds the indices first .. end - 1 of block `block`, whose
+    /// brackets go to lower[base + i], upper[base + i] of bisectChunks' arrays.
     struct Branch
     {
         Index block = 0;
         Index first = 0;
         Index end = 0;
+        Index base = 0;
         double low = 0.0;
         double high = 0.0;
     };
 
+    /// Positions first .. last - 1, their brackets at offset .. offset + last - first - 1 of bisectChunks' arrays.
+    struct Chunk
+    {
+        Index first = 0;
+        Index last = 0;
+        Index offset = 0;
+    };
+
     /**
-     * @brief The brackets of positions first .. last - 1 on this process,
-     *        on all its threads, each in its block (after split), by the
-     *        bisection tree (see the file comment).
-     * @param lower  lower[p - first]: the lower ends (last - first entries).
-     * @param upper  upper[p - first]: the upper ends.
+     * Chunks of positions per process in bisect (N6d2a): the positions are
+     * split into this many times p contiguous chunks (at most n; one on one
+     * process), dealt in snake order (bisectChunkOwner). More chunks balance
+     * the processes better, each costs its path from the root (about
+     * log2(n) counts): about 0.1 % of the counts at n = 20000 on 4
+     * processes, 1 % at n = 575000 on 960.
+     */
+    static constexpr Index kBisectChunksPerProcess = 16;
+
+    /// The number of chunks of bisect for n positions on p processes (kBisectChunksPerProcess).
+    static Index bisectChunkCount(Index n, int processes);
+
+    /// The process of chunk @p chunk of bisect: snake order over the rounds of p chunks.
+    static int bisectChunkOwner(Index chunk, int processes);
+
+    /**
+     * @brief The brackets of the positions of @p chunks on this process, on
+     *        all its threads, each in its block (after split), by the
+     *        bisection tree (see the file comment); the trees of all chunks
+     *        level by level together.
+     * @param lower  lower[c.offset + p - c.first] for position p of chunk c:
+     *               the lower ends.
+     * @param upper  likewise the upper ends.
      * @return The number of counts done (those at the ends of the starting
      *         intervals not included), for the tests.
      */
+    Index bisectChunks(const std::vector<Chunk> &chunks, double *lower, double *upper) const;
+
+    /// bisectChunks for the positions first .. last - 1 alone, lower[p - first], upper[p - first].
     Index bisectRange(Index first, Index last, double *lower, double *upper) const;
 
     /**
      * @brief The splitting, then the brackets of all n positions into
-     *        m_lower and m_upper on every process. Process k of p does the
-     *        positions n k / p .. n (k + 1) / p - 1. Fails (Log::fail) if
+     *        m_lower and m_upper on every process. Chunk c of
+     *        bisectChunkCount(n, p) holds the positions n c / C .. n (c + 1)
+     *        / C - 1; process bisectChunkOwner(c, p) does it. Fails
+     *        (Log::fail) if
      *        ||T|| is not finite or too large for the midpoints (more than
      *        a quarter of the largest double: the pipeline's scaling keeps
      *        it far below), or if the counts at the ends of a block's

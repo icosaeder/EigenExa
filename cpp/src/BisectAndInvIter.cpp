@@ -54,7 +54,8 @@ std::size_t BisectAndInvIter::workspaceBytes(const GridPlace &grid, Index n, int
 
     // The arrays of every position (on every process): m_d, the h off-diagonals, m_lower, m_upper, m_w; m_column,
     // m_runs, m_blocks; the items of plan() and their rounds (assign(), itemsOf); the isolations (as if every
-    // position took the 212-bit path); order() and arrange(): their permutations and the moves.
+    // position took the 212-bit path); order() and arrange(): their permutations and the moves. (bisect()'s gather
+    // buffers, 2 n doubles, exist before the per-thread arrays and the rounds' buffers below, which are larger.)
     const auto h = static_cast<std::size_t>(halfBandwidth);
     const std::size_t positions = size * ((4 + h) * kDouble + sizeof(Index) + sizeof(Run) + sizeof(Block) +
                                           sizeof(Item) + sizeof(int) + 2 * sizeof(Index) + sizeof(Isolation) +
@@ -223,23 +224,43 @@ double BisectAndInvIter::bracketWidth(double norm)
     return 2.0 * kEps * norm;
 }
 
-Index BisectAndInvIter::bisectRange(Index first, Index last, double *lower,
-                                                                double *upper) const
+Index BisectAndInvIter::bisectChunkCount(Index n, int processes)
 {
-    // The roots: the starting interval of every block, with its indices among first .. last - 1.
+    return processes > 1 ? std::min(n, kBisectChunksPerProcess * processes) : std::min<Index>(n, 1);
+}
+
+int BisectAndInvIter::bisectChunkOwner(Index chunk, int processes)
+{
+    const Index round = chunk / processes;
+    const auto offset = static_cast<int>(chunk % processes);
+    return round % 2 == 0 ? offset : processes - 1 - offset;
+}
+
+Index BisectAndInvIter::bisectRange(Index first, Index last, double *lower, double *upper) const
+{
+    return bisectChunks({{.first = first, .last = last, .offset = 0}}, lower, upper);
+}
+
+Index BisectAndInvIter::bisectChunks(const std::vector<Chunk> &chunks, double *lower, double *upper) const
+{
+    // The roots: for every chunk, the starting interval of every block, with the block's indices in the chunk.
     std::vector<Branch> level, next;
-    for (Index b = 0, blocks = static_cast<Index>(m_blocks.size()); b < blocks; ++b)
+    for (const Chunk &chunk : chunks)
     {
-        const Block &block = m_blocks[static_cast<std::size_t>(b)];
-        const Index begin = std::max(first, block.first);
-        const Index end = std::min(last, block.end);
-        if (begin < end)
+        for (Index b = 0, blocks = static_cast<Index>(m_blocks.size()); b < blocks; ++b)
         {
-            level.push_back({.block = b,
-                             .first = begin - block.first,
-                             .end = end - block.first,
-                             .low = block.start.low,
-                             .high = block.start.high});
+            const Block &block = m_blocks[static_cast<std::size_t>(b)];
+            const Index begin = std::max(chunk.first, block.first);
+            const Index end = std::min(chunk.last, block.end);
+            if (begin < end)
+            {
+                level.push_back({.block = b,
+                                 .first = begin - block.first,
+                                 .end = end - block.first,
+                                 .base = chunk.offset - chunk.first + block.first,
+                                 .low = block.start.low,
+                                 .high = block.start.high});
+            }
         }
     }
 
@@ -282,13 +303,12 @@ Index BisectAndInvIter::bisectRange(Index first, Index last, double *lower,
         for (std::size_t k = 0, end = level.size(); k < end; ++k)
         {
             const Branch &branch = level[k];
-            const Index offset = blockOfBranch(branch).first - first;
             if (below[k] < 0)
             {
                 for (Index i = branch.first; i < branch.end; ++i)
                 {
-                    lower[offset + i] = branch.low;
-                    upper[offset + i] = branch.high;
+                    lower[branch.base + i] = branch.low;
+                    upper[branch.base + i] = branch.high;
                 }
                 continue;
             }
@@ -297,12 +317,20 @@ Index BisectAndInvIter::bisectRange(Index first, Index last, double *lower,
             const Index split = std::clamp(below[k], branch.first, branch.end);
             if (branch.first < split)
             {
-                next.push_back({.block = branch.block, .first = branch.first, .end = split, .low = branch.low,
+                next.push_back({.block = branch.block,
+                                .first = branch.first,
+                                .end = split,
+                                .base = branch.base,
+                                .low = branch.low,
                                 .high = middle});
             }
             if (split < branch.end)
             {
-                next.push_back({.block = branch.block, .first = split, .end = branch.end, .low = middle,
+                next.push_back({.block = branch.block,
+                                .first = split,
+                                .end = branch.end,
+                                .base = branch.base,
+                                .low = middle,
                                 .high = branch.high});
             }
         }
@@ -339,27 +367,51 @@ void BisectAndInvIter::bisect(const Band &band)
         }
     }
 
-    // Contiguous ranges of positions: process k does n k / p .. n (k + 1) / p - 1.
+    // The chunks of positions (N6d2a): chunk c holds n c / C .. n (c + 1) / C - 1 and goes to
+    // bisectChunkOwner(c, p); each process's chunks packed in their order, the processes' packs in rank order.
     const int processes = m_grid.size();
-    std::vector<Index> counts(static_cast<std::size_t>(processes));
-    std::vector<Index> displacements(static_cast<std::size_t>(processes));
-    for (int k = 0; k < processes; ++k)
+    const Index chunkCount = bisectChunkCount(n, processes);
+    std::vector<std::vector<Chunk>> chunksOf(static_cast<std::size_t>(processes));
+    std::vector<Index> counts(static_cast<std::size_t>(processes), 0);
+    for (Index c = 0; c < chunkCount; ++c)
     {
-        const Index first = n * k / processes;
-        const Index last = n * (k + 1) / processes;
-        displacements[static_cast<std::size_t>(k)] = first;
-        counts[static_cast<std::size_t>(k)] = last - first;
+        const auto owner = static_cast<std::size_t>(bisectChunkOwner(c, processes));
+        const Chunk chunk{.first = n * c / chunkCount, .last = n * (c + 1) / chunkCount, .offset = counts[owner]};
+        chunksOf[owner].push_back(chunk);
+        counts[owner] += chunk.last - chunk.first;
     }
-    const Index first = displacements[static_cast<std::size_t>(m_grid.rank())];
-    const Index mine = counts[static_cast<std::size_t>(m_grid.rank())];
-    std::vector<double> lower(static_cast<std::size_t>(mine));
-    std::vector<double> upper(static_cast<std::size_t>(mine));
-    m_bisectionCounts = bisectRange(first, first + mine, lower.data(), upper.data());
+    std::vector<Index> displacements(static_cast<std::size_t>(processes), 0);
+    for (int k = 1; k < processes; ++k)
+    {
+        displacements[static_cast<std::size_t>(k)] =
+            displacements[static_cast<std::size_t>(k - 1)] + counts[static_cast<std::size_t>(k - 1)];
+    }
+    const auto rank = static_cast<std::size_t>(m_grid.rank());
+    std::vector<double> lower(static_cast<std::size_t>(std::max<Index>(counts[rank], 1)));
+    std::vector<double> upper(lower.size());
+    m_bisectionCounts = bisectChunks(chunksOf[rank], lower.data(), upper.data());
 
+    std::vector<double> packedLower(static_cast<std::size_t>(n));
+    std::vector<double> packedUpper(static_cast<std::size_t>(n));
+    MPI::allgatherv(lower.data(), packedLower.data(), counts.data(), displacements.data(), comm);
+    MPI::allgatherv(upper.data(), packedUpper.data(), counts.data(), displacements.data(), comm);
+
+    // In the order of the positions.
     m_lower.assign(static_cast<std::size_t>(n), 0.0);
     m_upper.assign(static_cast<std::size_t>(n), 0.0);
-    MPI::allgatherv(lower.data(), m_lower.data(), counts.data(), displacements.data(), comm);
-    MPI::allgatherv(upper.data(), m_upper.data(), counts.data(), displacements.data(), comm);
+    for (int k = 0; k < processes; ++k)
+    {
+        const Index displacement = displacements[static_cast<std::size_t>(k)];
+        for (const Chunk &chunk : chunksOf[static_cast<std::size_t>(k)])
+        {
+            for (Index p = chunk.first; p < chunk.last; ++p)
+            {
+                const auto from = static_cast<std::size_t>(displacement + chunk.offset + p - chunk.first);
+                m_lower[static_cast<std::size_t>(p)] = packedLower[from];
+                m_upper[static_cast<std::size_t>(p)] = packedUpper[from];
+            }
+        }
+    }
 }
 
 std::vector<BisectAndInvIter::Run> BisectAndInvIter::findGroups(const double *lower, const double *upper, Index n,
